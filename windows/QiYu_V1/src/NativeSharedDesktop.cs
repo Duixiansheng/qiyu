@@ -31,16 +31,28 @@ sealed class ComposerBox : TextBox {
     }
 }
 sealed class ChatForm : Form {
-    static readonly Color Paper=Color.FromArgb(238,244,240), White=Color.White, Ink=Color.FromArgb(24,52,43),
-        Sub=Color.FromArgb(71,96,86), Green=Color.FromArgb(24,86,69), Soft=Color.FromArgb(219,236,227),
-        Warn=Color.FromArgb(138,63,43);
+    static readonly Color Paper=Color.FromArgb(244,245,249), White=Color.White, Ink=Color.FromArgb(29,29,31),
+        Sub=Color.FromArgb(91,94,104), Accent=Color.FromArgb(0,99,210), Soft=Color.FromArgb(226,237,255),
+        Warn=Color.FromArgb(174,47,37);
+    static void Round(Control c,int radius){
+        using(var path=new System.Drawing.Drawing2D.GraphicsPath()){
+            int d=Math.Min(Math.Min(c.Width,c.Height),radius*2);
+            if(d<2)return;
+            path.AddArc(0,0,d,d,180,90);path.AddArc(c.Width-d,0,d,d,270,90);
+            path.AddArc(c.Width-d,c.Height-d,d,d,0,90);path.AddArc(0,c.Height-d,d,d,90,90);
+            path.CloseFigure();var old=c.Region;c.Region=new Region(path);if(old!=null)old.Dispose();
+        }
+    }
+    static void Rounded(Control c,int r){
+        c.SizeChanged+=(s,e)=>Round(c,r);Round(c,r);
+    }
     readonly string project, folder, proof;
     readonly RichTextBox chat = new RichTextBox();
     Font chatNormal,chatBold;
     readonly ComposerBox input = new ComposerBox();
     readonly ComboBox mode = new ComboBox();
     readonly Label status = new Label(), phone = new Label(), bar = new Label();
-    readonly Button send, stop, link, approve, deny, reset, forget, scan;
+    readonly Button send, stop, link, approve, deny, reset, scan;
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
     readonly List<Dictionary<string,object>> transcript = new List<Dictionary<string,object>>();
     Process bridge;
@@ -56,31 +68,21 @@ sealed class ChatForm : Form {
         bool formal=Array.IndexOf(Environment.GetCommandLineArgs(),"--formal")>=0;
         Text="栖语 V14.4 · "+(formal?"正式空间":File.Exists(Path.Combine(project,"shared-v7","test-space.flag"))?"测试空间":"双人空间");
         StartPosition=FormStartPosition.CenterScreen;
-        ClientSize=new Size(1070,725); MinimumSize=new Size(810,610);
+        ClientSize=new Size(1070,725); MinimumSize=new Size(810,640);
         AutoScaleMode=AutoScaleMode.Dpi;
         Font=new Font("Microsoft YaHei UI",10);
         BackColor=Paper; ForeColor=Ink;
         if(proof!=null){ShowInTaskbar=false;Opacity=0;}
-        var root=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=2,Padding=new Padding(18,12,18,16)};
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,245));
+        var root=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty};
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,252));
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute,79));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        Controls.Add(root);
-
-        var hd=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=2,Margin=new Padding(0,0,0,8)};
-        hd.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,75));hd.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,25));
-        hd.RowStyles.Add(new RowStyle(SizeType.Absolute,40));hd.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        var brand=Label("栖语",23,true,Ink);hd.Controls.Add(brand,0,0);
-        hd.Controls.Add(Label("单独聊天  /  电脑用户",10,false,Sub),0,1);
-        status.Dock=DockStyle.Fill;status.TextAlign=ContentAlignment.MiddleRight;status.Text="正在启动…";status.ForeColor=Sub;
-        hd.Controls.Add(status,1,0);hd.SetRowSpan(status,2);
-        root.Controls.Add(hd,0,0);root.SetColumnSpan(hd,2);
-
+        root.RowStyles.Add(new RowStyle(SizeType.Percent,100));Controls.Add(root);
         var panel=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,
-            Padding=new Padding(15),BackColor=White,Margin=new Padding(0,0,11,0)};
-        root.Controls.Add(panel,0,1);
-        SideLabel(panel,"工作区",11,true,32);
+            Padding=new Padding(16,10,8,8),BackColor=Paper,Margin=Padding.Empty};
+        root.Controls.Add(panel,0,0);
+        var brand=Label("栖语",19,true,Ink);brand.Dock=DockStyle.None;brand.Size=new Size(200,54);
+        panel.Controls.Add(brand);
+        SideLabel(panel,"个人空间",9,true,32);
         reset=Button("新对话",false,200);reset.Click+=(s,e)=>Reset();panel.Controls.Add(reset);
         var mine=Button("我的称呼和角色",false,200);mine.Click+=async(s,e)=>await MyProfile();panel.Controls.Add(mine);
         var notes=Button("双人记忆",false,200);
@@ -97,47 +99,66 @@ sealed class ChatForm : Form {
         menu.Items.Add("清空我的聊天记录",null,async(s,e)=>await OwnHistory(true));
         notes.Click+=(s,e)=>menu.Show(notes,0,notes.Height);panel.Controls.Add(notes);
         var cfg=Button("模型设置",false,200);cfg.Click+=(s,e)=>OpenSettings();panel.Controls.Add(cfg);
-        SideLabel(panel,"手机和平板",11,true,42);
-        phone.Width=200;phone.Height=103;phone.Padding=new Padding(10,7,8,5);phone.BackColor=Soft;phone.ForeColor=Green;
+        SideLabel(panel,"手机与平板",9,true,44);
+        phone.Width=200;phone.Height=78;phone.Padding=new Padding(10,7,8,5);phone.BackColor=White;phone.ForeColor=Sub;Rounded(phone,11);
         phone.Text="点「显示配对二维码」\r\n再用平板扫码。";phone.AutoEllipsis=true;
         panel.Controls.Add(phone);
-        link=Button("开启平板连接",true,200);link.Click+=async(s,e)=>await Command(lan?"lan-stop":"lan-start",null);panel.Controls.Add(link);
+        link=Button("开启平板连接",false,200);link.Click+=async(s,e)=>await Command(lan?"lan-stop":"lan-start",null);panel.Controls.Add(link);
         scan=Button("显示配对二维码",true,200);scan.Enabled=false;scan.Click+=async(s,e)=>{
             if(!lan)await Command("lan-start",null);
             if(!lan)return;
             Dictionary<string,object> peers;try{peers=await Task.Run(()=>Query("/desktop/status",null));}catch(Exception ex){Footer(ex.Message,true);return;}
             if(Bool(peers,"has_identity"))await ManageDevices();else await ShowPairQr();
-        };panel.Controls.Add(scan);
+        };panel.Controls.Add(scan);panel.Controls.SetChildIndex(scan,panel.Controls.IndexOf(link));
         approve=Button("允许这台设备",true,200);approve.Visible=false;approve.Click+=async(s,e)=>{
             string id=pending,who=peer;
             if(id.Length>0 && MessageBox.Show(this,"允许你正在操作的设备「"+who+"」连接这台电脑？","确认平板配对",
                 MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes)await Command("approve",id);
         };panel.Controls.Add(approve);
         deny=Button("拒绝申请",false,200);deny.Visible=false;deny.Click+=async(s,e)=>await Command("deny",pending);panel.Controls.Add(deny);
-        forget=Button("管理设备 / 换绑",false,200);forget.Visible=false;forget.Click+=async(s,e)=>{
-            await ManageDevices();
-        };panel.Controls.Add(forget);
+
         var retry=Button("检查模型连接",false,200);retry.Click+=async(s,e)=>await Command("engine",null);panel.Controls.Add(retry);
 
-        var main=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=4,Padding=new Padding(13,10,13,11),BackColor=White,Margin=new Padding(0)};
-        main.RowStyles.Add(new RowStyle(SizeType.Absolute,39));main.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        main.RowStyles.Add(new RowStyle(SizeType.Absolute,26));main.RowStyles.Add(new RowStyle(SizeType.Absolute,82));root.Controls.Add(main,1,1);
-        var row=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false};
-        row.Controls.Add(new Label{Text="聊天方式",AutoSize=false,Width=78,Height=28,TextAlign=ContentAlignment.MiddleLeft});
+        var main=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=4,Padding=new Padding(28,18,28,22),BackColor=White,Margin=new Padding(0)};
+        main.RowStyles.Add(new RowStyle(SizeType.Absolute,54));main.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        main.RowStyles.Add(new RowStyle(SizeType.Absolute,26));main.RowStyles.Add(new RowStyle(SizeType.Absolute,96));root.Controls.Add(main,1,0);
+        var row=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1};
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,104));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,146));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        row.Controls.Add(Label("当前对话",14,true,Ink),0,0);
+        status.Dock=DockStyle.Fill;status.TextAlign=ContentAlignment.MiddleRight;status.Text="正在启动…";status.ForeColor=Sub;
+        row.Controls.Add(status,2,0);
+        mode.Anchor=AnchorStyles.Left;mode.AccessibleName="聊天方式";
         mode.DropDownStyle=ComboBoxStyle.DropDownList;mode.Width=145;
         mode.Items.AddRange(new object[]{"直接聊","改一段话","讲懂概念"});mode.SelectedIndex=0;
-        row.Controls.Add(mode);main.Controls.Add(row,0,0);
+        row.Controls.Add(mode,1,0);main.Controls.Add(row,0,0);
         chat.Dock=DockStyle.Fill;chat.ReadOnly=true;chat.BorderStyle=BorderStyle.None;chat.BackColor=White;chat.ForeColor=Ink;
         chat.Font=new Font(Font.FontFamily,11);chatNormal=chat.Font;chatBold=new Font(chatNormal,FontStyle.Bold);chat.DetectUrls=false;chat.AccessibleName="当前对话";
-        chat.Padding=new Padding(5);main.Controls.Add(chat,0,1);
+        chat.Padding=new Padding(5);var stage=new Panel{Dock=DockStyle.Fill};
+        stage.Controls.Add(chat);main.Controls.Add(stage,0,1);
+        var intro=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=4,ColumnCount=1};
+        intro.RowStyles.Add(new RowStyle(SizeType.Percent,45));
+        intro.RowStyles.Add(new RowStyle(SizeType.Absolute,56));
+        intro.RowStyles.Add(new RowStyle(SizeType.Absolute,76));
+        intro.RowStyles.Add(new RowStyle(SizeType.Percent,55));
+        var greeting=Label("今天想聊什么？",21,true,Ink);greeting.TextAlign=ContentAlignment.MiddleCenter;
+        var hint=Label("普通聊天会共享记忆，对方可能从回答中了解你的发言。\r\n想单独聊一条？在「双人记忆」里选择「临时聊」。",10,false,Sub);
+        hint.TextAlign=ContentAlignment.TopCenter;
+        intro.Controls.Add(greeting,0,1);intro.Controls.Add(hint,0,2);
+        stage.Controls.Add(intro);intro.BringToFront();
+        chat.Visible=false;
+        chat.TextChanged+=(s,e)=>{bool empty=chat.TextLength==0;intro.Visible=empty;chat.Visible=!empty;};
+        bar.Font=new Font(Font.FontFamily,9);
         bar.Dock=DockStyle.Fill;bar.AutoEllipsis=true;bar.TextAlign=ContentAlignment.MiddleLeft;bar.ForeColor=Sub;
         bar.Text="Enter 发送 · Shift + Enter 换行 · 普通聊天自动共享记忆";main.Controls.Add(bar,0,2);
-        var compose=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1};
+        var compose=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,BackColor=Paper,Padding=new Padding(12,10,6,8)};
+        Rounded(compose,18);input.BorderStyle=BorderStyle.None;input.BackColor=Paper;input.ForeColor=Ink;
         compose.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));compose.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,102));
-        input.Dock=DockStyle.Fill;input.Multiline=true;input.AcceptsReturn=true;input.ScrollBars=ScrollBars.Vertical;
+        input.Dock=DockStyle.Fill;input.Multiline=true;input.AcceptsReturn=true;input.ScrollBars=ScrollBars.None;
         input.Font=new Font(Font.FontFamily,11);input.AccessibleName="输入消息";input.MaxLength=2500;
         compose.Controls.Add(input,0,0);
-        var buttons=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown};
+        var buttons=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,Padding=new Padding(0,11,0,0)};
         send=Button("发送",true,91);send.Click+=async(s,e)=>{input.Focus();await SendFromBox();};
         stop=Button("停止",false,91);stop.Visible=false;stop.Click+=(s,e)=>{var a=active;if(a!=null)a.Abort();};
         buttons.Controls.Add(send);buttons.Controls.Add(stop);compose.Controls.Add(buttons,1,0);main.Controls.Add(compose,0,3);
@@ -158,9 +179,23 @@ sealed class ChatForm : Form {
         p.Controls.Add(x);
     }
     Button Button(string s,bool primary,int w){
-        var b=new Button{Text=s,Width=w,Height=35,FlatStyle=FlatStyle.Flat,Margin=new Padding(0,2,0,5),
-            BackColor=primary?Green:White,ForeColor=primary?White:Green,UseVisualStyleBackColor=false};
-        b.FlatAppearance.BorderColor=primary?Green:Soft;return b;
+        bool nav=w==200;
+        var b=new Button{Text=s,Width=w,Height=38,FlatStyle=FlatStyle.Flat,Margin=new Padding(2,2,0,2),
+            BackColor=primary?Accent:nav?Paper:White,ForeColor=primary?White:Ink,UseVisualStyleBackColor=false};
+        b.FlatAppearance.BorderSize=0;
+        b.FlatAppearance.MouseOverBackColor=primary?Color.FromArgb(0,81,180):Color.FromArgb(231,233,240);
+        b.FlatAppearance.MouseDownBackColor=primary?Color.FromArgb(0,68,150):Soft;
+        if(nav&&!primary){
+            b.TextAlign=ContentAlignment.MiddleLeft;b.Padding=new Padding(38,0,0,0);
+            string glyph=s=="新对话"?"\uE710":s=="我的称呼和角色"?"\uE77B":s=="双人记忆"?"\uE8F1":
+                s=="模型设置"?"\uE713":s=="开启平板连接"?"\uE70A":s=="拒绝申请"?"\uE711":"\uE895";
+            var icons=new Font("Segoe MDL2 Assets",12);
+            b.Disposed+=(sender,e)=>icons.Dispose();
+            b.Paint+=(sender,e)=>TextRenderer.DrawText(e.Graphics,glyph,icons,new Rectangle(6,0,30,b.Height),
+                b.Enabled?Accent:Sub,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
+        }
+        if(primary)b.EnabledChanged+=(sender,e)=>b.BackColor=b.Enabled?Accent:Color.FromArgb(217,222,231);
+        Rounded(b,nav?10:12);return b;
     }
     void Footer(string text,bool warning){bar.ForeColor=warning?Warn:Sub;bar.Text=text;}
     void UpdateButtons(){send.Enabled=ready&&!busy&&input.Text.Trim().Length>0;send.Visible=!busy;stop.Visible=busy;link.Enabled=baseUrl.Length>0;}
@@ -173,8 +208,6 @@ sealed class ChatForm : Form {
     void Reset(){
         if(busy){Footer("请先停止这条回复，再开启新对话。",true);return;}
         retryText="";transcript.Clear();chat.Clear();input.Clear();
-        Line("今天想聊什么？\r\n",Green,true);
-        Line("普通聊天自动共享记忆，对方可以通过回答了解你的发言。窗口和设定各自独立。\r\n",Sub,false);
         input.Focus();
     }
     string ReadLabel(){
@@ -241,7 +274,7 @@ sealed class ChatForm : Form {
             if(!clear)foreach(object item in (System.Collections.IEnumerable)data["messages"]){
                 var m=(Dictionary<string,object>)item;
                 transcript.Add(m);
-                Line(Str(m,"role")=="user"?"\n你\n":"\n栖语\n",Green,true);Line(Str(m,"content")+"\n",Ink,false);
+                Line(Str(m,"role")=="user"?"\n你\n":"\n栖语\n",Accent,true);Line(Str(m,"content")+"\n",Ink,false);
             }
             Footer(clear?"已清空本人的聊天记录。":"已恢复最近 "+transcript.Count/2+" 轮。",false);
         }catch(Exception ex){Footer(ex.Message,true);}
@@ -407,15 +440,15 @@ sealed class ChatForm : Form {
     }
     void Apply(Dictionary<string,object> d){
         ready=Bool(d,"model_ready");lan=Bool(d,"lan_on");
-        status.Text=ready?"模型已就绪":"模型未连接";status.ForeColor=ready?Green:Warn;
+        status.Text=ready?"●  模型已就绪":"模型未连接";status.ForeColor=ready?Color.FromArgb(26,118,70):Warn;
         pending=Str(d,"ticket");peer=Str(d,"pending");
         string name=Str(d,"device"), address=Str(d,"address");
         if(!lan)phone.Text="点「显示配对二维码」\r\n再用平板扫码。";
         else if(peer.Length>0)phone.Text=(Bool(d,"approved")?"等待设备完成：":"待确认：")+peer+"\r\n"+address;
         else if(name.Length>0)phone.Text=name+"\r\n"+address;
-        else phone.Text="请点「显示配对二维码」"+"\r\n"+address;
+        else phone.Text=(Bool(d,"has_identity")?"请重新扫码 / 换绑":"请显示配对二维码")+"\r\n"+address;
         approve.Visible=lan&&pending.Length>0&&!Bool(d,"approved");
-        deny.Visible=approve.Visible;forget.Visible=lan&&Bool(d,"has_identity")&&!approve.Visible;scan.Visible=true;scan.Enabled=true;scan.Text=Bool(d,"has_identity")?"重新扫码 / 换绑":"显示配对二维码";
+        deny.Visible=approve.Visible;scan.Visible=true;scan.Enabled=true;scan.Text=Bool(d,"has_identity")?"重新扫码 / 换绑":"显示配对二维码";
         link.Text=lan?"关闭平板连接":"开启平板连接";
         UpdateButtons();
     }
@@ -506,7 +539,7 @@ sealed class ChatForm : Form {
         }finally{active=null;busy=false;if(!closing)UpdateButtons();}
     }
     void AddTurn(string text){
-        Line("\n你\n",Green,true);Line(text+"\n",Ink,false);Line("\n栖语\n",Green,true);
+        Line("\n你\n",Accent,true);Line(text+"\n",Ink,false);Line("\n栖语\n",Accent,true);
     }
     void RestoreChat(string rtf){
         chat.Rtf=rtf;chat.SelectionStart=chat.TextLength;chat.ScrollToCaret();
