@@ -290,6 +290,7 @@ def main():
         state=Path(temp.name)
     else:state=ROOT/'shared-v7'
     office=SharedOffice(state)
+    if not temp:office.archive.index.start()
     app=DesktopApp('127.0.0.1',0,MODEL,11442,{'127.0.0.1'})
     app.RequestHandlerClass=SharedHandler;app.office=office;app.desktop=True;office.lib=app
     threading.Thread(target=app.serve_forever,daemon=True).start()
@@ -302,6 +303,7 @@ def main():
     try:end.wait()
     finally:
         office.close_lan();app.shutdown();app.server_close()
+        office.archive.index.close()
         if office.child:stop(office.child)
         if temp:temp.cleanup()
 if __name__=='__main__':main()

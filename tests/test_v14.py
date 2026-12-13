@@ -15,6 +15,13 @@ class TestSpace(unittest.TestCase):
         self.a.set_profile(self.phone,{"nickname":"样机"})
     def say(self,text,actor=None):
         self.a.finish(actor or self.phone,uuid.uuid4().hex,text,"测试回答")
+    def test_older_than_400(self):
+        self.say("我最喜欢的水果是蓝莓")
+        for i in range(405):self.say("窗外的树"+str(i))
+        self.assertIn("蓝莓",self.a.context(DESKTOP,"水果"))
+        with self.a.db() as d:self.assertEqual(d.execute("SELECT count(*) FROM memories WHERE topic='偏好'").fetchone()[0],1)
+        self.a.clear_own(self.phone)
+        self.assertNotIn("蓝莓",self.a.context(DESKTOP,"水果"))
     def test_separate(self):
         self.say("测试专属内容")
         self.assertIn("测试平板",self.a.recall("我是谁",self.phone))

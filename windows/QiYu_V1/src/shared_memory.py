@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib, re, secrets, sqlite3
 from pathlib import Path
-import recall_query
+import recall_query, v14_memory
 
 CHINA = timezone(timedelta(hours=8))
 DESKTOP = 'desktop'
@@ -60,6 +60,8 @@ class Archive:
             if 'shared' not in columns:
                 d.execute("ALTER TABLE messages ADD COLUMN shared INTEGER NOT NULL DEFAULT 0")
             if 'kind' not in columns:d.execute("ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat'")
+        v14_memory.init(self)
+        self.index=v14_memory.Index(self)
     @contextmanager
     def db(self):
         d=sqlite3.connect(self.path,timeout=4)
@@ -165,8 +167,12 @@ class Archive:
             raise ValueError("回复为空或太长。")
         with self.db() as d:
             for role,body in (("user",question),("assistant",answer)):
-                d.execute("INSERT INTO messages(actor,turn,role,ts,body,kind,shared) VALUES(?,?,?,?,?,'chat',?)",
+                cur=d.execute("INSERT INTO messages(actor,turn,role,ts,body,kind,shared) VALUES(?,?,?,?,?,'chat',?)",
                           (actor,turn,role,stamp(),body,int(role=='user')))
+
+                if role=="user" and not self.identity_question(body):
+                    v14_memory.extract(d,(cur.lastrowid,actor,body,stamp()))
+        self.index.wake.set()
 
     def replay(self,actor,turn,question):
         with self.db() as d:
@@ -190,36 +196,7 @@ class Archive:
         return None
 
     def ordinary(self,actor,question):
-        """Return recent and topic-matched user messages, balanced across both speakers."""
-        import json
-        def terms(s):
-            return {word[i:i+2] for word in re.findall(r'[\w]+',s.lower())
-                    for i in range(len(word)-1)}
-        keys=terms(question)
-        selected=[]
-        with self.db() as d:
-            for person in (DESKTOP, *(p["id"] for p in self.devices() if p["active"])):
-                rows=d.execute("""SELECT id,ts,body FROM messages
-                    WHERE actor=? AND shared=1 AND role='user' AND kind='chat'
-                    ORDER BY id DESC LIMIT 400""",(person,)).fetchall()
-                rows=[r for r in rows if not self.identity_question(r["body"])
-                      and r["body"].strip(" ！。!?？~").lower() not in {"你好","hi","hello","嗨","在吗","嗯","好的","谢谢"}]
-                recent=rows[:2]
-                ranked=sorted(((len(keys & terms(r["body"])),r["id"],r)
-                               for r in rows[2:]),reverse=True)
-                recent.extend(r for score,_,r in ranked[:3] if score)
-                who="当前用户" if person==actor else "对方"
-                for row in recent:
-                    body=row["body"]
-                    if body.startswith("我") and not body.startswith("我们"):
-                        body=who+body[1:]
-                    if len(body)>300:
-                        pos=max((body.lower().find(k) for k in keys),default=-1)
-                        start=max(0,pos-120)
-                        body=("…" if start else "")+body[start:start+300]+"…"
-                    when=datetime.fromisoformat(row["ts"]).astimezone(CHINA).strftime("%Y-%m-%d %H:%M")
-                    selected.append((row["id"],f"{when} {who}曾说："+json.dumps(body,ensure_ascii=False)))
-        return "\n".join(line for _,line in sorted(selected))
+        return v14_memory.retrieve(self,actor,question)
 
     def context(self,actor,question=""):
         # Store facts separately from transcripts. Never include either user's settings here.
