@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib, re, secrets, sqlite3
 from pathlib import Path
+import recall_query
 
 CHINA = timezone(timedelta(hours=8))
 DESKTOP = 'desktop'
@@ -39,7 +40,7 @@ class Archive:
                     nickname TEXT NOT NULL, persona TEXT NOT NULL, temperature REAL);
                 CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, actor TEXT NOT NULL REFERENCES actors(id),
                     turn TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('user','assistant')), ts TEXT NOT NULL, body TEXT NOT NULL,
-                    UNIQUE(actor,turn,role));
+                    kind TEXT NOT NULL DEFAULT 'chat', UNIQUE(actor,turn,role));
                 CREATE INDEX IF NOT EXISTS by_actor_time ON messages(actor,ts);
                 CREATE VIRTUAL TABLE IF NOT EXISTS message_index USING fts5(body,content='messages',content_rowid='id',tokenize='trigram');
                 CREATE TRIGGER IF NOT EXISTS msg_i AFTER INSERT ON messages BEGIN
@@ -51,6 +52,9 @@ class Archive:
                 INSERT OR IGNORE INTO actors VALUES ('desktop','电脑用户');
                 INSERT OR IGNORE INTO actors VALUES ('assistant_reserved','栖语');
             """)
+            d.execute('BEGIN IMMEDIATE')
+            columns={c['name'] for c in d.execute('PRAGMA table_info(messages)')}
+            if 'kind' not in columns:d.execute("ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat'")
     @contextmanager
     def db(self):
         d=sqlite3.connect(self.path,timeout=4)
@@ -89,15 +93,15 @@ class Archive:
             return row[0] if row else None
     def revoke(self,actor):
         with self.db() as d:return bool(d.execute('UPDATE credentials SET revoked=? WHERE actor=? AND revoked IS NULL',(stamp(),actor)).rowcount)
-    def save(self,actor,turn,role,body,when=None):
-        if not MID.fullmatch(turn) or role not in ('user','assistant') or not isinstance(body,str) or not 0<len(body.strip())<=24000:raise ValueError('消息无效。')
+    def save(self,actor,turn,role,body,when=None,kind="chat"):
+        if kind not in ("chat","recall") or not MID.fullmatch(turn) or role not in ('user','assistant') or not isinstance(body,str) or not 0<len(body.strip())<=24000:raise ValueError('消息无效。')
         with self.db() as d:
-            d.execute('INSERT OR IGNORE INTO messages(actor,turn,role,ts,body) VALUES(?,?,?,?,?)',(actor,turn,role,stamp(when),body))
+            d.execute('INSERT OR IGNORE INTO messages(actor,turn,role,ts,body,kind) VALUES(?,?,?,?,?,?)',(actor,turn,role,stamp(when),body,kind))
             row=d.execute('SELECT body FROM messages WHERE actor=? AND turn=? AND role=?',(actor,turn,role)).fetchone()
             if row[0]!=body:raise ValueError('消息编号已被使用。')
-    def query(self,who=None,start=None,end=None,term='',limit=8):
+    def query(self,who=None,start=None,end=None,term='',limit=8,role='user'):
         sql='SELECT m.id,m.role,m.ts,m.body,a.label FROM messages m JOIN actors a ON a.id=m.actor'
-        filters=['m.role=\'user\''];args=[]
+        filters=['m.role=?',"m.kind='chat'"];args=[role]
         if who:filters.append('m.actor=?');args.append(who)
         if start:filters.append('m.ts>=?');args.append(stamp(start))
         if end:filters.append('m.ts<?');args.append(stamp(end))
@@ -131,43 +135,35 @@ class Archive:
             row=d.execute('SELECT label FROM actors WHERE id=?',(actor,)).fetchone()
             return row[0] if row else ''
     def target(self,value,actor):
-        if not value or value=='大家':return None
+        if not value or value in ('大家','我们','两个人'):return None
         if value=='我':return actor
-        if value in ('他','她','对方'):
+        if value in ('他','她','对方','我对象','我老婆','我女朋友','我男朋友','老婆','女朋友','男朋友'):
             if actor!=DESKTOP:return DESKTOP
             other=[d['id'] for d in self.devices() if d['active']]
             if len(other)==1:return other[0]
             raise ValueError('有多台手机，请告诉我设备名。例如：查记忆 手机 A 昨天')
+        if value in ("电脑用户",):return DESKTOP
         with self.db() as d:
             row=d.execute("SELECT id FROM actors WHERE label=? COLLATE NOCASE AND id!='assistant_reserved'",(value,)).fetchone()
             if not row:raise ValueError('没找到这个身份；请用配对时显示的名字。')
             return row[0]
     def recall(self,text,actor):
-        match=NATURAL.fullmatch(text.strip())
-        cmd=COMMAND.match(text)
-        if not cmd and not match:return None
+        spec=recall_query.parse(text,(self.name(DESKTOP),*(d['label'] for d in self.devices())))
+        if spec is None:return None
+        if spec.help:return '试试问「他昨天和你说了什么？」或「查记忆 电脑用户 上周 电影」。'
         try:
-            if match:
-                who,when=match.groups();term=''
-            else:
-                parts=text[cmd.end():].strip().split(maxsplit=2)
-                if not parts:return '用法：查记忆 电脑用户 昨天 电影。日期和关键词也可以省略。'
-                who=parts[0];when=parts[1] if len(parts)>1 else None;term=parts[2] if len(parts)>2 else ''
-            selected=self.target(who,actor)
-            start=end=None
-            if when:
-                if re.fullmatch(r'\d{4}-\d{2}-\d{2}',when):
-                    start=datetime.fromisoformat(when).replace(tzinfo=CHINA);end=start+timedelta(days=1)
-                elif when in ('今天','昨天','昨日','前天','最近','刚才'):start,end=day_bounds(when)
-                else:term=(when+' '+term).strip()
-            if len(term)>120:return '请把检索关键词缩短到 120 字以内。'
-            hits=self.query(selected,start,end,term,8)
-        except ValueError as ex:return str(ex)
-        if not hits:return '共享记录里没有找到符合条件的原话。'
-        lines=['查到这些原话（北京时间，由新到旧）：']
+            selected=self.target(spec.actor,actor)
+            lo,hi=recall_query.dates(spec.date,datetime.now(CHINA))
+            if len(spec.term)>120:return '请把检索关键词缩短到 120 字以内。'
+            hits=self.query(selected,lo,hi,spec.term,8,role=spec.role)
+        except ValueError as ex:
+            return str(ex) if str(ex).startswith(('有多','没找到','日期格式')) else '日期不对，请换一个有效日期。'
+        if not hits:return '共享记录里没有找到符合条件的原话。试试换个日期或关键词。'
+        lines=['找到 '+str(len(hits))+' 条原话（北京时间，由新到旧）：']
         for r in hits:
             time=datetime.fromisoformat(r['ts']).astimezone(CHINA).strftime('%m-%d %H:%M')
             quote=r['body']
             if len(quote)>360:quote=quote[:360]+'…（节选）'
-            lines.append(f"【{r['label']} · {time}】「{quote}」")
+            label=r['label'] if spec.role=='user' else '栖语回复给'+r['label']
+            lines.append(f"【{label} · {time}】「{quote}」")
         return '\n\n'.join(lines)

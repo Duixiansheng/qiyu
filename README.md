@@ -2,15 +2,16 @@
 
 栖语是一个基于 Ollama 的本地 AI 聊天项目：Windows 运行模型，Android 在同一可信局域网内连接。Windows 客户端为原生 WinForms，Android 使用原生控件，不依赖浏览器。
 
-## 当前版本：V8
+## 当前版本：V9
 
 - Windows 独立桌面窗口；Enter 发送、Shift + Enter 换行，支持流式回复和停止。
 - Android 原生聊天、局域网自动发现；共享模式首次用一次性二维码绑定电脑证书和自己的设备身份。
 - 共享聊天在电脑 SQLite 中保存。可按人物、日期或中文关键词查用户原话，显示发言者和北京时间。例如 `查记忆 电脑用户 昨天 电影`。
+- V9 支持常见自然问法、按北京时间查「上周」「前天」等范围、引用栖语的回复；Android 菜单增加「查共享记忆」。保持与 V8 配对、数据库兼容。
 - 每个手机身份可单独设置称呼、角色、语气和温度。设定只用于该身份，不进入共享聊天检索。
 - 共享版使用 HTTPS；成员只加入一次，该空间内的新消息对其他已配对成员可查。单独的旧版桌面窗口不写入共享历史。
 
-> 目前面向同一可信 Wi‑Fi。不要开放 Ollama 的端口或把栖语局域网端口映射到公网。上一版未保存的聊天不能恢复。未验证鸿蒙系统；V8 Android 真机端到端尚未确认。
+> 目前面向同一可信 Wi‑Fi。不要开放 Ollama 的端口或把栖语局域网端口映射到公网。上一版未保存的聊天不能恢复。未验证鸿蒙系统；V9 Android 真机端到端尚未确认。
 
 ## 源码布局
 
@@ -52,6 +53,7 @@ bash android/build.sh
 
 ```bash
 PYTHONPATH="$PWD/windows/QiYu_V1/src" python tests/test_shared.py
+PYTHONPATH="$PWD/windows/QiYu_V1/src" python tests/test_recall.py
 ```
 
 测试会生成临时证书和数据库并启动模拟模型；需要 OpenSSL 命令。Windows `-SelfTest` 则用真实 Ollama 回复和独立临时库验证桌面入口。

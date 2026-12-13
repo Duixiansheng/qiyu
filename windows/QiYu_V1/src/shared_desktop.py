@@ -197,9 +197,9 @@ class SharedHandler(assistant.Handler):
         if not isinstance(turn,str) or not MID.fullmatch(turn):return self.respond(400,{'error':'请升级栖语客户端。'})
         try:
             answer=archive.recall(body,actor)
-            archive.save(actor,turn,'user',body)
+            archive.save(actor,turn,'user',body,kind='recall' if answer is not None else 'chat')
             if answer is not None:
-                archive.save(actor,turn,'assistant',answer)
+                archive.save(actor,turn,'assistant',answer,kind='recall')
                 self.response_headers(200,'application/x-ndjson; charset=utf-8')
                 return (super().emit({'text':answer}),super().emit({'done':True}))
         except sqlite3.Error:return self.respond(503,{'error':'共享记录库暂不可用，请重试。'})

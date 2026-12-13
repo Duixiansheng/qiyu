@@ -361,9 +361,21 @@ public final class MainActivity extends Activity {
         menu.getMenu().add("扫描共享空间二维码").setOnMenuItemClickListener(i->{
             if(pendingBot!=null){Toast.makeText(this,"正在回复，请稍后扫码",Toast.LENGTH_SHORT).show();return true;}
             stopWire();draftAddress=host;showPair("");startActivityForResult(new Intent(this,ScanActivity.class),83);return true;});
+        if(!fingerprint.isEmpty())menu.getMenu().add("查共享记忆").setOnMenuItemClickListener(i->{openRecall();return true;});
         if(!fingerprint.isEmpty())menu.getMenu().add("模型设定").setOnMenuItemClickListener(i->{openProfile();return true;});
         menu.getMenu().add("连接设置").setOnMenuItemClickListener(i->{settings();return true;});
         menu.show();
+    }
+    private void openRecall(){
+        final String[] questions={"对方昨天和你聊了什么？","我最近和你聊了什么？","我们上周聊过哪些话题？","你昨天怎么回复对方的？","输入自己的问题"};
+        new android.app.AlertDialog.Builder(this).setTitle("查共享记忆").setItems(questions,(d,i)->{
+            if(input==null)return;
+            if(input.length()>0){Toast.makeText(this,"先发送或清空现有草稿，再填入记忆问题。",Toast.LENGTH_SHORT).show();return;}
+            input.setText(i<4?questions[i]:"查记忆 ");input.setSelection(input.length());input.requestFocus();
+            final EditText composer=input;
+            composer.post(()->{if(composer==input&&composer.hasFocus())
+                ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(composer,InputMethodManager.SHOW_IMPLICIT);});
+        }).setNegativeButton("取消",null).show();
     }
     private void openProfile(){
         if(fingerprint.isEmpty())return;
