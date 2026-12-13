@@ -53,7 +53,8 @@ sealed class ChatForm : Form {
         proof=test;
         folder=AppDomain.CurrentDomain.BaseDirectory;
         project=Path.Combine(folder,"QiYu_V1");
-        Text="栖语 V13.1 · 双人空间";
+        bool formal=Array.IndexOf(Environment.GetCommandLineArgs(),"--formal")>=0;
+        Text="栖语 V14.0 · "+(formal?"正式空间":File.Exists(Path.Combine(project,"shared-v7","test-space.flag"))?"测试空间":"双人空间");
         StartPosition=FormStartPosition.CenterScreen;
         ClientSize=new Size(1070,725); MinimumSize=new Size(810,610);
         AutoScaleMode=AutoScaleMode.Dpi;
@@ -306,6 +307,7 @@ sealed class ChatForm : Form {
         var p=new ProcessStartInfo(py,"-X utf8 -u \""+script+"\""){
             WorkingDirectory=project,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,
             RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
+        if(Array.IndexOf(Environment.GetCommandLineArgs(),"--formal")>=0)p.EnvironmentVariables["QIYU_FORMAL"]="1";
         if(proof!=null)p.EnvironmentVariables["QIYU_SHARED_TEST"]="1";bridge=new Process{StartInfo=p};
         bridge.ErrorDataReceived+=(s,e)=>{};bridge.OutputDataReceived+=(s,e)=>{};
         bridge.Start();bridge.BeginErrorReadLine();
@@ -356,7 +358,7 @@ sealed class ChatForm : Form {
         if(!lan)phone.Text="未开启手机连接。\r\n电脑与手机分开聊天。";
         else if(peer.Length>0)phone.Text=(Bool(d,"approved")?"等待设备完成：":"待确认：")+peer+"\r\n"+address;
         else if(name.Length>0)phone.Text="已配对："+name+"\r\n"+address;
-        else phone.Text=(Bool(d,"discover")?"请点下方「添加手机」":"请点下方「添加手机」")+"\r\n"+address;
+        else phone.Text="请点下方「添加手机」"+"\r\n"+address;
         approve.Visible=lan&&pending.Length>0&&!Bool(d,"approved");
         deny.Visible=approve.Visible;forget.Visible=lan&&Bool(d,"has_identity")&&!approve.Visible;scan.Visible=lan&&!Bool(d,"has_identity");
         link.Text=lan?"关闭平板连接":"开启平板连接";
@@ -392,7 +394,17 @@ sealed class ChatForm : Form {
         }
         next.Add(Msg("user",text));
         if(retryText!=text){retryText=text;retryTurn=Guid.NewGuid().ToString("N");}
-        var payload=new Dictionary<string,object>{{"mode",modes[mode.SelectedIndex]},{"messages",next},{"turn_id",retryTurn}};
+        var summary=new StringBuilder();
+        int dropped=transcript.Count-next.Count+1;
+        for(int i=0;i<dropped;i+=2){
+            string line=Str(transcript[i],"content");
+            if(line.StartsWith("查看")||line.StartsWith("查记忆")||line.StartsWith("忘掉")||line.StartsWith("共同记住"))continue;
+            int n=Math.Min(70,line.Length);
+            if(n>0&&char.IsHighSurrogate(line[n-1]))n--;
+            if(summary.Length+ n>850)summary.Remove(0,summary.ToString().IndexOf('\n')+1);
+            summary.Append(line.Substring(0,n)).Append('\n');
+        }
+        var payload=new Dictionary<string,object>{{"summary",summary.ToString()},{"mode",modes[mode.SelectedIndex]},{"messages",next},{"turn_id",retryTurn}};
         string preserved=chat.Rtf;
         busy=true;input.Clear();AddTurn(text);Footer("正在回复…",false);UpdateButtons();
         try{

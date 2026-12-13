@@ -28,6 +28,7 @@ def label_ok(name):
 
 class Archive:
     def __init__(self,path):
+        self.testing=False
         self.path=Path(path)
         self.path.parent.mkdir(parents=True,exist_ok=True)
         with self.db() as d:
@@ -237,13 +238,20 @@ class Archive:
 
     def recall(self,text,actor):
         text=text.strip()
+        if self.testing:
+            names=["平板","测试机","测试平板"]
+            names.extend(self.profile(x["id"])["nickname"] for x in self.devices() if x["active"])
+            if any(n and text.startswith(n) and text[len(n):].rstrip("？?。") in
+                   ("是谁","是我对象吗","是我女朋友吗","是什么身份") for n in names):
+                return "这是测试平板上的配置名，不代表现实中的人。"
         identity=self.identity_question(text)
         if identity=="user":
             nick=self.profile(actor)["nickname"]
+            if self.testing and actor!=DESKTOP:return f"你正在用测试平板，当前昵称是「{nick or self.name(actor)}」。"
             if nick:return f"你是{nick}呀。"
             return "你正在用电脑和我聊天。你想让我怎么称呼你？" if actor==DESKTOP else f"我这里的配对名是「{self.name(actor)}」。你想让我怎么称呼你？"
         if identity=="assistant":
-            return "我是栖语，你们俩的 AI 助手。你们可以分开和我聊，我也会记得你们聊过的事。"
+            return "我是栖语呀。现在是测试空间，电脑和平板可以一起试聊。" if self.testing else "我是栖语，平时可以陪你们聊天、一起想办法。"
         if text.startswith("共同记住"):
             body=text[4:].lstrip(" ：:，,").strip()
             if not 1<=len(body)<=120:

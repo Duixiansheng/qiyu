@@ -227,7 +227,7 @@ public final class MainActivity extends Activity {
                 runOnUiThread(()->{
                     if(!validView(n))return;
                     active=null;host=code.host;cookie=received;fingerprint=code.fingerprint;autoTrusted=false;
-                    actorName=state.optString("actor","");
+                    testSpace=state.optBoolean("test_space");actorName=state.optString("actor","");
                     prefs.edit().putString("host",host).putString("shared_fp",fingerprint).putString("shared_token",crypt)
                         .remove("session").remove("autoTrusted").apply();
                     history.clear();retryText="";showChat();ready=state.optBoolean("ready");showButtons(false);say(state.optString("message"),!ready);
@@ -467,7 +467,7 @@ public final class MainActivity extends Activity {
         menu.setOnClickListener(this::openChatMenu);top.addView(menu,lp(46,46));
         LinearLayout title=col();title.setGravity(Gravity.CENTER_HORIZONTAL);
         TextView name=text("栖语",19,INK,true);name.setGravity(Gravity.CENTER);title.addView(name,lp(-1,-2));
-        modelLabel=text(fingerprint.isEmpty()?"本地模型":(actorName.isEmpty()?"共享空间":"已配对 · "+actorName),12,SOFT,false);modelLabel.setGravity(Gravity.CENTER);title.addView(modelLabel,lp(-1,-2));
+        modelLabel=text(fingerprint.isEmpty()?"本地模型":(actorName.isEmpty()?"共享空间":(testSpace?"测试平板 · ":"已配对 · ")+actorName),12,SOFT,false);modelLabel.setGravity(Gravity.CENTER);title.addView(modelLabel,lp(-1,-2));
         title.setContentDescription("聊天方式");title.setOnClickListener(v->pickMode());title.setFocusable(true);
         top.addView(title,new LinearLayout.LayoutParams(0,-2,1f));
         top.addView(icon("new","新对话",false,this::requestNewChat),lp(46,46));
@@ -552,7 +552,7 @@ public final class MainActivity extends Activity {
     }
     private void selectMode(int i){
         mode=values[i];if(input!=null)input.setHint(hints[i]);
-        if(modelLabel!=null)modelLabel.setText(!fingerprint.isEmpty()?(actorName.isEmpty()?"共享空间":"已配对 · "+actorName):i==0?"本地模型":labels[i]);
+        if(modelLabel!=null)modelLabel.setText(!fingerprint.isEmpty()?(actorName.isEmpty()?"共享空间":(testSpace?"测试平板 · ":"已配对 · ")+actorName):i==0?"本地模型":labels[i]);
         if(chatModes!=null)for(int k=0;k<chatModes.getChildCount();k++){
             View b=chatModes.getChildAt(k);
             b.setBackground(box(values[i].equals(b.getTag())?PALE:WHITE,24,LINE));
@@ -637,7 +637,7 @@ public final class MainActivity extends Activity {
                     response=new Wire(connected,fp).status(saved);
                 }
                 final JSONObject s=response;final String endpoint=connected;
-                runOnUiThread(()->{if(!validView(n))return;active=null;ready=s.optBoolean("ready");actorName=s.optString("actor","");if(!fingerprint.isEmpty()){host=endpoint;prefs.edit().putString("host",host).apply();if(modelLabel!=null)modelLabel.setText("已配对 · "+actorName);}showButtons(false);say(s.optString("message"),!ready);
+                runOnUiThread(()->{if(!validView(n))return;active=null;ready=s.optBoolean("ready");testSpace=s.optBoolean("test_space");actorName=s.optString("actor","");if(!fingerprint.isEmpty()){host=endpoint;prefs.edit().putString("host",host).apply();if(modelLabel!=null)modelLabel.setText((testSpace?"测试平板 · ":"已配对 · ")+actorName);}showButtons(false);say(s.optString("message"),!ready);
                     if(ready)retries=0;else retryCheck();});
             }catch(Exception e){
                 runOnUiThread(()->{if(!validView(n))return;active=null;if(e instanceof Wire.HttpFailure&&((Wire.HttpFailure)e).code==401){forget();showPair(err(e));}else{say(err(e),true);showButtons(false);retryCheck();}});
@@ -645,6 +645,7 @@ public final class MainActivity extends Activity {
         },"qiyu-status").start();
     }
     private TextView pendingUser,pendingBot;
+    private boolean testSpace=false;
     private String currentPrompt="",retryText="",retryTurn="";
     private void stopChat(){
         stopWire();
@@ -669,6 +670,15 @@ public final class MainActivity extends Activity {
         final String turn=retryTurn;
         final JSONObject prompt=new JSONObject();
         try{prompt.put("role","user").put("content",v);}catch(JSONException e){return;}
+        StringBuilder summary=new StringBuilder();
+        for(int i=0;i<first;i+=2){
+            String line=history.get(i).optString("content");
+            if(line.matches("(?s)^(查看|查记忆|忘掉|共同记住).*"))continue;
+            int end=Math.min(70,line.length());
+            if(end>0&&Character.isHighSurrogate(line.charAt(end-1)))end--;
+            if(summary.length()+end>850)summary.delete(0,summary.indexOf("\n")+1);
+            summary.append(line,0,end).append('\n');
+        }
         final JSONArray msgs=new JSONArray();for(int i=first;i<history.size();i++)msgs.put(history.get(i));msgs.put(prompt);
         final String chosen=mode,c=cookie;final Wire w=currentWire();final int n=++serial;active=w;
         View intro=bubbles.findViewWithTag("welcome");if(intro!=null)bubbles.removeView(intro);
@@ -677,7 +687,7 @@ public final class MainActivity extends Activity {
         new Thread(()->{
             StringBuilder reply=new StringBuilder();long[] last={0};
             try{
-                w.chat(c,chosen,msgs,turn,part->{
+                w.chat(c,chosen,msgs,turn,summary.toString(),part->{
                     reply.append(part);
                     if(reply.length()>24000)throw new IOException("回复太长。");
                     long now=android.os.SystemClock.elapsedRealtime();

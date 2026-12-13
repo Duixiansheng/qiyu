@@ -156,9 +156,9 @@ final class Wire {
     void logout(String cookie)throws Exception {
         try(InputStream in=open("/api/logout",cookie,new JSONObject()).getInputStream()){readLimited(in);}finally{close();}
     }
-    void chat(String cookie,String mode,JSONArray history,String turn,Listener listener)throws Exception{
+    void chat(String cookie,String mode,JSONArray history,String turn,String summary,Listener listener)throws Exception{
         StringBuilder line=new StringBuilder();
-        try(Reader in=new InputStreamReader(open("/api/chat",cookie,new JSONObject().put("mode",mode).put("messages",history).put("turn_id",turn)).getInputStream(),StandardCharsets.UTF_8)){
+        try(Reader in=new InputStreamReader(open("/api/chat",cookie,new JSONObject().put("mode",mode).put("messages",history).put("turn_id",turn).put("summary",summary)).getInputStream(),StandardCharsets.UTF_8)){
             char[] buf=new char[2048];
             int len;
             while(!cancelled&&(len=in.read(buf))!=-1){
