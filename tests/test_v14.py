@@ -38,6 +38,18 @@ class TestSpace(unittest.TestCase):
         self.assertNotIn("月亮",self.a.context(DESKTOP,"月亮"))
         self.say("我喜欢吃辣吗？")
         with self.a.db() as d:self.assertEqual(d.execute("select count(*) from memories where status='active' and topic='偏好'").fetchone()[0],2)
+    def test_edits(self):
+        from v14_memory import manage
+        self.say("我喜欢奶茶")
+        item=manage(self.a,self.phone,{})["items"][0]
+        with self.assertRaises(ValueError):manage(self.a,DESKTOP,dict(item,op="hide"))
+        row=manage(self.a,self.phone,dict(item,op="edit",text="我喜欢热巧克力"))["items"][0]
+        self.assertIn("奶茶",row["body"])
+        self.assertNotIn("奶茶",self.a.context(DESKTOP,"奶茶"))
+        row=manage(self.a,self.phone,dict(row,op="hide"))["items"][0]
+        self.assertNotIn("巧克力",self.a.context(DESKTOP,"巧克力"))
+        manage(self.a,self.phone,dict(row,op="restore"))
+        self.assertIn("巧克力",self.a.context(DESKTOP,"巧克力"))
     def test_separate(self):
         self.say("测试专属内容")
         self.assertIn("测试平板",self.a.recall("我是谁",self.phone))

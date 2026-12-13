@@ -54,7 +54,7 @@ sealed class ChatForm : Form {
         folder=AppDomain.CurrentDomain.BaseDirectory;
         project=Path.Combine(folder,"QiYu_V1");
         bool formal=Array.IndexOf(Environment.GetCommandLineArgs(),"--formal")>=0;
-        Text="栖语 V14.2 · "+(formal?"正式空间":File.Exists(Path.Combine(project,"shared-v7","test-space.flag"))?"测试空间":"双人空间");
+        Text="栖语 V14.3 · "+(formal?"正式空间":File.Exists(Path.Combine(project,"shared-v7","test-space.flag"))?"测试空间":"双人空间");
         StartPosition=FormStartPosition.CenterScreen;
         ClientSize=new Size(1070,725); MinimumSize=new Size(810,610);
         AutoScaleMode=AutoScaleMode.Dpi;
@@ -85,7 +85,8 @@ sealed class ChatForm : Form {
         var mine=Button("我的称呼和角色",false,200);mine.Click+=async(s,e)=>await MyProfile();panel.Controls.Add(mine);
         var notes=Button("双人记忆",false,200);
         var menu=new ContextMenuStrip();
-        foreach(string cmd in new[]{"查看共同记忆","共同记住 ","忘掉共同记忆 ","查记忆 我 最近 "}){
+        menu.Items.Add("我的记忆 · 管理",null,async(s,e)=>await MemoryPanel());
+        foreach(string cmd in new[]{"临时聊 ","查看共同记忆","共同记住 ","忘掉共同记忆 ","查记忆 我 最近 "}){
             string draft=cmd;
             menu.Items.Add(cmd,null,(s,e)=>{
                 if(input.TextLength>0||busy){Footer("请先处理当前输入。",true);return;}
@@ -240,6 +241,54 @@ sealed class ChatForm : Form {
             Footer(clear?"已清空本人的聊天记录。":"已恢复最近 "+transcript.Count/2+" 轮。",false);
         }catch(Exception ex){Footer(ex.Message,true);}
         finally{busy=false;UpdateButtons();}
+    }
+    async Task MemoryPanel(){
+        int page=0;
+        var request=new Dictionary<string,object>();
+        while(!closing){
+            request["page"]=page;
+            Dictionary<string,object> data;
+            try{data=await Task.Run(()=>Query("/api/memory",request));}
+            catch(Exception ex){Footer(ex.Message,true);return;}
+            if(closing)return;
+            using(var f=new Form{Text="我的记忆 · "+Str(data,"space")+" · "+Str(data,"mode")+" · 第"+(page+1)+"页",ClientSize=new Size(680,470),StartPosition=FormStartPosition.CenterParent,Font=this.Font}){
+                var list=new ListBox{Left=16,Top=15,Width=648,Height=190,HorizontalScrollbar=true};
+                var rows=new List<Dictionary<string,object>>();
+                foreach(var v in (System.Collections.IEnumerable)data["items"]){
+                    var row=(Dictionary<string,object>)v;rows.Add(row);
+                    list.Items.Add(Str(row,"heading")+"   "+Str(row,"text").Replace("\n"," "));
+                }
+                var src=new TextBox{Left=16,Top=210,Width=648,Height=70,ReadOnly=true,Multiline=true,ScrollBars=ScrollBars.Vertical};
+                var edit=new TextBox{Left=16,Top=292,Width=648,Height=85,Multiline=true,ScrollBars=ScrollBars.Vertical,MaxLength=2500};
+                var save=new Button{Text="保存纠正",Left=446,Top=415,Width=105,Height=36};
+                var toggle=new Button{Left=558,Top=415,Width=105,Height=36};
+                var prev=new Button{Text="上一页",Left=16,Top=415,Width=95,Height=36,Enabled=page>0};
+                var next=new Button{Text="下一页",Left=120,Top=415,Width=95,Height=36,Enabled=Bool(data,"more")};
+                var tip=new Label{Text="纠正和停用只影响以后自动引用。旧对话仍保留，建议新建对话。",Left=16,Top=385,Width=648};
+                f.Controls.AddRange(new Control[]{list,src,edit,save,toggle,prev,next,tip});
+                string action=null;
+                prev.Click+=(s,e)=>{page--;action="list";f.Close();};
+                next.Click+=(s,e)=>{page++;action="list";f.Close();};
+                list.SelectedIndexChanged+=(s,e)=>{
+                    if(list.SelectedIndex<0)return;
+                    var r=rows[list.SelectedIndex];bool hidden=Str(r,"status")=="hidden";
+                    src.Text="原文 #"+Str(r,"src")+"  "+Str(r,"body");edit.Text=Str(r,"text");
+                    edit.ReadOnly=hidden;save.Enabled=!hidden;toggle.Text=hidden?"恢复":"停用";
+                };
+                if(rows.Count>0)list.SelectedIndex=0;
+                else{src.Text="暂无可管理的记忆";save.Enabled=toggle.Enabled=false;}
+                save.Click+=(s,e)=>{action="edit";f.Close();};
+                toggle.Click+=(s,e)=>{action=toggle.Text=="恢复"?"restore":"hide";f.Close();};
+                f.ShowDialog(this);
+                if(action==null)return;
+                request=new Dictionary<string,object>{{"op",action}};
+                if(action!="list"){
+                    var r=rows[list.SelectedIndex];
+                    foreach(string key in new[]{"src","revision","turn"})request[key]=r[key];
+                    request["text"]=edit.Text;
+                }
+            }
+        }
     }
     async Task MyProfile(){
         try{
@@ -398,7 +447,7 @@ sealed class ChatForm : Form {
         int dropped=transcript.Count-next.Count+1;
         for(int i=0;i<dropped;i+=2){
             string line=Str(transcript[i],"content");
-            if(line.StartsWith("查看")||line.StartsWith("查记忆")||line.StartsWith("忘掉")||line.StartsWith("共同记住"))continue;
+            if(line.StartsWith("临时聊 ")||line.StartsWith("查看")||line.StartsWith("查记忆")||line.StartsWith("忘掉")||line.StartsWith("共同记住"))continue;
             int n=Math.Min(70,line.Length);
             if(n>0&&char.IsHighSurrogate(line[n-1]))n--;
             if(summary.Length+ n>850)summary.Remove(0,summary.ToString().IndexOf('\n')+1);

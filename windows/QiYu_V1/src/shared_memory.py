@@ -204,9 +204,12 @@ class Archive:
         # Store facts separately from transcripts. Never include either user's settings here.
         import json
         facts=[]
-        for n in self.notes(actor):
+        pins=self.notes(actor)
+        keys=v14_memory.grams(question)
+        pins.sort(key=lambda r:-len(keys & v14_memory.grams(r["body"])))
+        for n in pins[:12]:
             who="当前用户" if n["mine"] else ("另一测试端" if self.testing else "对方")
-            body=n["body"]
+            body=n["body"][:300]
             if body.startswith("我") and not body.startswith("我们"):
                 body=who+body[1:]
             facts.append(who+"分享的事实："+json.dumps(body,ensure_ascii=False))
@@ -233,14 +236,14 @@ class Archive:
             return "我是栖语呀。现在是测试空间，电脑和平板可以一起试聊。" if self.testing else "我是栖语，平时可以陪你们聊天、一起想办法。"
         if text.startswith("共同记住"):
             body=text[4:].lstrip(" ：:，,").strip()
-            if not 1<=len(body)<=120:
-                return "请在「共同记住」后写 1 到 120 字。"
+            if not 1<=len(body)<=1000:
+                return "请在「共同记住」后写 1 到 1000 字。"
             with self.db() as d:
                 d.execute("BEGIN IMMEDIATE")
                 if d.execute("SELECT 1 FROM notes WHERE actor=? AND body=?",(actor,body)).fetchone():
                     return "这条已经记下了。"
-                if d.execute("SELECT count(*) FROM notes WHERE actor=?",(actor,)).fetchone()[0]>=8:
-                    return "每人可写 8 条，请先查看共同记忆，忘掉过期的内容。"
+                if d.execute("SELECT count(*) FROM notes WHERE actor=?",(actor,)).fetchone()[0]>=200:
+                    return "每人可写 200 条，请先查看共同记忆，忘掉过期的内容。"
                 number=d.execute("INSERT INTO notes(actor,body) VALUES(?,?)",(actor,body)).lastrowid
             return f"已写入共同记忆 #{number}，双方都可查看。"
         if text.startswith("忘掉共同记忆"):
@@ -250,8 +253,12 @@ class Archive:
             with self.db() as d:
                 ok=d.execute("DELETE FROM notes WHERE actor=? AND id=?",(actor,int(key))).rowcount
             return "已删除。之前对话中提到的内容仍可能保留，请新建对话。" if ok else "没有这条记忆，或它由对方添加。"
-        if text in ("共同记忆","查看共同记忆","我们的记忆"):
-            lines=[f"#{n['id']} · {'我' if n['mine'] else '对方'}：{n['body']}" for n in self.notes(actor)]
+        pins_page=re.fullmatch(r"查看共同记忆 第([0-9]{1,4})页",text)
+        if text in ("共同记忆","查看共同记忆","我们的记忆") or pins_page:
+            first=8*(max(1,int(pins_page[1]))-1) if pins_page else 0
+            pins=self.notes(actor)
+            lines=[f"#{n['id']} · {'我' if n['mine'] else '对方'}：{n['body']}" for n in pins[first:first+8]]
+            if len(pins)>first+8:lines.append(f"下一页：查看共同记忆 第{first//8+2}页")
             with self.db() as d:
                 counts=dict(d.execute("""SELECT actor,count(*) FROM messages WHERE role='user'
                   AND shared=1 AND kind='chat' AND (actor='desktop' OR actor IN

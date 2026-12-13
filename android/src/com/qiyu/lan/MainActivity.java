@@ -360,6 +360,7 @@ public final class MainActivity extends Activity {
         menu.getMenu().add("扫描共享空间二维码").setOnMenuItemClickListener(i->{
             if(pendingBot!=null){Toast.makeText(this,"正在回复，请稍后扫码",Toast.LENGTH_SHORT).show();return true;}
             stopWire();draftAddress=host;showPair("");startActivityForResult(new Intent(this,ScanActivity.class),83);return true;});
+        if(!fingerprint.isEmpty())menu.getMenu().add("我的记忆 · 管理").setOnMenuItemClickListener(i->{memoryPage(0,null,"list","");return true;});
         if(!fingerprint.isEmpty())menu.getMenu().add("双人记忆与我的记录").setOnMenuItemClickListener(i->{openRecall();return true;});
         if(!fingerprint.isEmpty()){
             menu.getMenu().add("恢复我的最近 10 轮").setOnMenuItemClickListener(i->{ownHistory(false);return true;});
@@ -389,12 +390,58 @@ public final class MainActivity extends Activity {
             }catch(Exception e){runOnUiThread(()->{if(!dead&&cookie.equals(saved))say(err(e),true);});}
         },"qiyu-history").start();
     }
+    private void memoryPage(int page,JSONObject item,String op,String change){
+        if(active!=null){say("请等待当前请求完成。",true);return;}
+        final String saved=cookie,url=host,fp=fingerprint;
+        new Thread(()->{
+            try{
+                JSONObject req=new JSONObject().put("page",page).put("op",op);
+                if(item!=null){
+                    for(String k:new String[]{"src","turn","revision"})req.put(k,item.get(k));
+                    req.put("text",change);
+                }
+                JSONObject result=new Wire(url,fp).memory(saved,req);
+                JSONArray rows=result.getJSONArray("items");
+                String[] titles=new String[rows.length()];
+                for(int j=0;j<titles.length;j++){
+                    JSONObject row=rows.getJSONObject(j);String body=row.optString("text");
+                    titles[j]=row.optString("heading")+"  "+body.substring(0,Math.min(24,body.length()));
+                }
+                runOnUiThread(()->{
+                    if(dead||!chatVisible||!cookie.equals(saved))return;
+                    android.app.AlertDialog.Builder view=new android.app.AlertDialog.Builder(this)
+                       .setTitle(result.optString("space")+" · "+result.optString("mode")+" · "+(page+1))
+                       .setNegativeButton("关闭",null);
+                    if(titles.length==0)view.setMessage("暂无可管理的记忆。");
+                    else view.setItems(titles,(d,i)->memoryEditor(page,rows.optJSONObject(i)));
+                    if(page>0)view.setNeutralButton("上一页",(d,i)->memoryPage(page-1,null,"list",""));
+                    if(result.optBoolean("more"))view.setPositiveButton("下一页",(d,i)->memoryPage(page+1,null,"list",""));
+                    view.show();
+                });
+            }catch(Exception e){runOnUiThread(()->{if(!dead&&cookie.equals(saved))say(err(e),true);});}
+        },"qiyu-memory").start();
+    }
+    private void memoryEditor(int page,JSONObject item){
+        boolean hidden="hidden".equals(item.optString("status"));
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout body=col();scroll.addView(body);body.setPadding(dp(20),dp(8),dp(20),dp(8));
+        body.addView(text("原文 #"+item.optString("src")+" · "+item.optString("body"),14,INK,false));gap(body,12);
+        EditText edit=field("更正后的记忆",true,2500);edit.setText(item.optString("text"));edit.setEnabled(!hidden);
+        body.addView(edit);
+        body.addView(text("停用或纠正只影响以后的自动引用。已有对话仍保留，建议新建对话。",13,SOFT,false));
+        android.app.AlertDialog.Builder dialog=new android.app.AlertDialog.Builder(this)
+            .setTitle(item.optString("heading")).setView(scroll)
+            .setNegativeButton("返回",(d,i)->memoryPage(page,null,"list",""))
+            .setNeutralButton(hidden?"恢复":"停用",(d,i)->memoryPage(page,item,hidden?"restore":"hide",""));
+        if(!hidden)dialog.setPositiveButton("保存纠正",(d,i)->memoryPage(page,item,"edit",edit.getText().toString()));
+        dialog.show();
+    }
     private void openRecall(){
-        final String[] questions={"查看共同记忆","共同记住 ","忘掉共同记忆 ","我最近和你聊了什么？","查我的原话"};
+        final String[] questions={"查看共同记忆","共同记住 ","忘掉共同记忆 ","我最近和你聊了什么？","临时聊 ","查我的原话"};
         new android.app.AlertDialog.Builder(this).setTitle("双人记忆与我的记录").setItems(questions,(d,i)->{
             if(input==null)return;
             if(input.length()>0){Toast.makeText(this,"先发送或清空现有草稿，再填入记忆问题。",Toast.LENGTH_SHORT).show();return;}
-            input.setText(i<4?questions[i]:"查记忆 我 ");input.setSelection(input.length());input.requestFocus();
+            input.setText(i<5?questions[i]:"查记忆 我 ");input.setSelection(input.length());input.requestFocus();
             final EditText composer=input;
             composer.post(()->{if(composer==input&&composer.hasFocus())
                 ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(composer,InputMethodManager.SHOW_IMPLICIT);});
@@ -673,7 +720,7 @@ public final class MainActivity extends Activity {
         StringBuilder summary=new StringBuilder();
         for(int i=0;i<first;i+=2){
             String line=history.get(i).optString("content");
-            if(line.matches("(?s)^(查看|查记忆|忘掉|共同记住).*"))continue;
+            if(line.matches("(?s)^(临时聊 |查看|查记忆|忘掉|共同记住).*"))continue;
             int end=Math.min(70,line.length());
             if(end>0&&Character.isHighSurrogate(line.charAt(end-1)))end--;
             if(summary.length()+end>850)summary.delete(0,summary.indexOf("\n")+1);

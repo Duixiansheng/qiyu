@@ -191,3 +191,44 @@ def retrieve(archive,actor,question):
                 date=("，日期"+row["event_day"]) if row["event_day"] else ""
                 picked.append((i,f"{when} {who}曾说（{row['subject']}，{row['topic']}{date}）"+json.dumps(body,ensure_ascii=False)))
     return "\n".join(line for _,line in sorted(picked))
+
+
+def manage(archive, actor, data):
+    page=data.get('page',0)
+    if type(page)!=int or not 0<=page<=1000000:raise ValueError("页码无效")
+    with archive.db() as d:
+        op=data.get("op","list")
+        if op!="list":
+            d.execute("BEGIN IMMEDIATE")
+            src=data.get("src")
+            if type(src)!=int or not 0<src<2**63:raise ValueError("编号无效")
+            row=d.execute("""SELECT f.*, m.ts,m.turn FROM memories f JOIN messages m ON m.id=f.src
+                 WHERE f.src=? AND m.actor=?""",(src,actor)).fetchone()
+            if not row or row["revision"]!=data.get("revision") or row["turn"]!=data.get("turn"):
+                raise ValueError("记录已变化，请刷新后重试。")
+            if op=="hide" and row["status"]!="hidden":
+                d.execute("UPDATE memories SET prior=status,status='hidden',revision=revision+1,vector=NULL WHERE src=?",(src,))
+            elif op=="restore" and row["status"]=="hidden":
+                d.execute("UPDATE memories SET status=prior,prior=NULL,revision=revision+1 WHERE src=?",(src,))
+                if row["prior"]=="active":extract(d,(src,actor,row["text"],row["ts"]))
+            elif op=="edit" and row["status"]!="hidden":
+                text=data.get("text")
+                if not isinstance(text,str) or not useful(text.strip()) or not 1<=len(text.strip())<=2500:
+                    raise ValueError("请输入有效内容，最多 2500 字。")
+                text=text.strip()
+                d.execute("UPDATE memories SET text=?,vector=NULL,revision=revision+1,status='active' WHERE src=?",(text,src))
+                extract(d,(src,actor,text,row["ts"]))
+            else:raise ValueError("无法执行该操作。")
+        rows=d.execute("""SELECT src,topic,text,subject,status,revision,until,ts,turn,body FROM memories f
+            JOIN messages m ON f.src=m.id WHERE actor=? ORDER BY src DESC LIMIT 13 OFFSET ?""",
+            (actor,page*12)).fetchall()
+        items=[]
+        for r in rows[:12]:
+            state={"active":"生效","hidden":"已停用","superseded":"已更新"}[r["status"]]
+            if state=="生效" and r["until"] and r["until"]<=datetime.now(LOCAL).isoformat():state="已过期"
+            date=datetime.fromisoformat(r["ts"]).astimezone(LOCAL).strftime("%Y-%m-%d %H:%M")
+            items.append(dict(r,heading=f"{date} · {r['topic']} · {state}"))
+    if op!="list":archive.index.wake.set()
+    return {"items":items,"more":len(rows)>12,"page":page,
+            "mode":"语义 + 关键词" if archive.index.ready and DLL.exists() else "关键词",
+            "space":"测试空间" if archive.testing else "双人空间"}

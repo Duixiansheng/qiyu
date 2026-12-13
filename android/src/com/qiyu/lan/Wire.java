@@ -147,6 +147,12 @@ final class Wire {
             return new JSONObject(readLimited(in));
         }finally{close();}
     }
+    JSONObject memory(String cookie,JSONObject values)throws Exception{
+        if(secure==null)throw new IllegalStateException("请先扫码配对");
+        try(InputStream in=open("/api/memory",cookie,values).getInputStream()){
+            return new JSONObject(readLimited(in));
+        }finally{close();}
+    }
     JSONObject profile(String cookie,JSONObject values)throws Exception{
         if(secure==null)throw new IllegalStateException("请先加入共享空间。");
         try(InputStream in=open("/api/profile",cookie,values).getInputStream()){

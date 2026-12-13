@@ -4,7 +4,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from shared_memory import Archive, DESKTOP, MID, NOTICE, label_ok
-import assistant
+import assistant, v14_memory
 from native_desktop import Office
 from lan_pairing import wifi_address
 from qr_pairing import MODEL, NETWORKS, png, qr, stop, has_model
@@ -199,10 +199,16 @@ class SharedHandler(assistant.Handler):
             except ValueError as e:return self.respond(409,{'error':str(e)})
             if not key:return self.respond(401,{'error':'二维码已过期或已使用，请电脑端重新生成。'})
             return self.respond(200,{'ok':True},[('Set-Cookie',f'qiyu={key}; Path=/; Secure; HttpOnly; SameSite=Strict')])
-        if path not in ('/api/chat','/api/logout','/api/profile','/api/history'):return self.respond(404,{'error':'接口不存在。'})
+        if path not in ('/api/chat','/api/logout','/api/profile','/api/history','/api/memory'):return self.respond(404,{'error':'接口不存在。'})
         actor=self.actor()
         if not actor:return self.respond(401,{'error':'设备已失效，请重新扫码。'})
         archive=self.server.office.archive
+        if path=='/api/memory':
+            data=self.body()
+            if data is None:return
+            try:return self.respond(200,v14_memory.manage(archive,actor,data))
+            except ValueError as e:return self.respond(409,{"error":str(e)})
+            except sqlite3.Error:return self.respond(503,{"error":"记忆库暂时忙，请重试。"})
         if path=='/api/history':
             data=self.body()
             if data is None:return
@@ -247,12 +253,15 @@ class SharedHandler(assistant.Handler):
             filtered=[]
             for i in range(0,len(msgs)-1,2):
                 if archive.identity_question(msgs[i]["content"]):continue
-                if not msgs[i]['content'].strip().startswith(('共同记住','忘掉共同记忆','查看共同记忆','共同记忆','我们的记忆')):
+                if not msgs[i]['content'].strip().startswith(('临时聊 ','共同记住','忘掉共同记忆','查看共同记忆','共同记忆','我们的记忆')):
                     filtered.extend(msgs[i:i+2])
             data['messages']=filtered+[msgs[-1]]
             self.parsed_chat=data
             self.question=body
-            self.record=[actor,turn,[],0]
+            if not body.startswith("临时聊 "):
+                self.record=[actor,turn,[],0]
+            else:
+                data["messages"]=[{"role":"user","content":body[4:].strip()}]
             GENERATION.profile=archive.profile(actor)
             GENERATION.mode=mode
             GENERATION.desktop=self.server.desktop
@@ -260,6 +269,8 @@ class SharedHandler(assistant.Handler):
             summary=data.get('summary','')
             GENERATION.summary=summary[:900] if isinstance(summary,str) else ''
             GENERATION.notes=archive.context(actor,body)
+            if body.startswith("临时聊 "):
+                GENERATION.summary=GENERATION.notes=""
             if GENERATION.notes=="暂无共同记忆。":GENERATION.notes=""
             self.has_slot=True
             return super().do_POST()
