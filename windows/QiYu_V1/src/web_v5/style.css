@@ -1,0 +1,18 @@
+:root{color-scheme:light;--bg:#ecf3ef;--surface:#fff;--ink:#15382e;--muted:#4c675d;--border:#cdded5;--accent:#185645;--soft:#dcefe4;--warn:#8a3c2d;--radius:20px;--sans:"Microsoft YaHei UI",system-ui,sans-serif}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--bg);font:16px/1.65 var(--sans);color:var(--ink)}
+button{appearance:none;border:1px solid var(--border);border-radius:12px;padding:8px 14px;background:white;color:var(--accent);min-height:42px;font:inherit;cursor:pointer}
+button:disabled{opacity:.55;cursor:not-allowed}:focus-visible{outline:3px solid #af7c38;outline-offset:2px}
+.frame{max-width:925px;margin:auto;padding:22px 24px 0;min-height:100dvh;display:flex;flex-direction:column}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:19px}
+.brand{display:flex;align-items:center;gap:11px}.brand img{width:42px;height:42px;border-radius:14px}.brand strong{font-size:21px;line-height:1;letter-spacing:1px;display:block}
+.brand small,small{color:var(--muted);font-size:12px}.head-actions{display:flex;gap:8px;flex-wrap:wrap}main{flex:1}
+.intro{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:clamp(21px,5vw,43px);margin:6px 0 19px}
+.intro h1{font-size:clamp(28px,4vw,43px);letter-spacing:-.04em;margin:11px 0 5px;line-height:1.2}.intro p,aside{color:var(--muted)}.label{border-radius:999px;background:var(--soft);color:var(--accent);display:inline-block;padding:4px 10px;font-size:12px;font-weight:700}
+#modes{display:flex;gap:8px;flex-wrap:wrap;margin-top:20px}button[aria-pressed=true]{background:var(--accent);color:#fff;border-color:var(--accent)}
+#thread{display:flex;gap:13px;flex-direction:column;margin:7px 0 15px}.bubble{max-width:min(92%,700px);white-space:pre-wrap;overflow-wrap:anywhere;padding:13px 17px;border-radius:17px;background:white;border:1px solid var(--border)}
+.bubble.user{align-self:flex-end;background:var(--soft)}.bubble.assistant{align-self:flex-start}.who{font-size:12px;font-weight:700;color:var(--muted);margin-bottom:5px}
+footer{position:sticky;bottom:0;background:var(--bg);padding:9px 0 max(13px,env(safe-area-inset-bottom));z-index:1}.meta{display:flex;align-items:center;justify-content:space-between;color:var(--muted);gap:8px;font-size:13px;margin-bottom:7px}.meta button{min-height:33px;padding:4px 10px;font-size:13px}
+#chat,.entry{display:flex;align-items:flex-end;gap:9px}.entry{max-width:530px}textarea,input{font:inherit;line-height:1.5;border:1px solid var(--border);border-radius:12px;padding:11px 12px;background:white;color:var(--ink);min-width:0;flex:1}
+textarea{resize:vertical;min-height:53px;max-height:40vh}#send,#login button{background:var(--accent);border-color:var(--accent);color:white}.sr-only{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+#chat-error,#login-error{color:var(--warn);margin:3px 0;font-size:14px}#login-error:empty,#chat-error:empty{display:none}aside{margin-top:16px;font-size:13px}
+@media(max-width:540px){.frame{padding:13px 12px 0}.intro{padding:18px}header{margin-bottom:10px}.brand small{display:none}.head-actions button{font-size:13px;min-height:37px;padding:5px 8px}}

@@ -1,0 +1,370 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+namespace QiYuDesktop {
+sealed class ComposerBox : TextBox {
+    bool composing;
+    protected override void WndProc(ref Message m) {
+        if(m.Msg==0x010D)composing=true; // WM_IME_STARTCOMPOSITION
+        if(m.Msg==0x010E||m.Msg==0x0008)composing=false; // WM_IME_ENDCOMPOSITION/WM_KILLFOCUS
+        base.WndProc(ref m);
+    }
+    internal static bool ShouldSend(Keys keyData,bool imeComposing) {
+        return !imeComposing&&(keyData==Keys.Enter||keyData==(Keys.Control|Keys.Enter));
+    }
+    internal bool IsSendKey(KeyEventArgs e){return ShouldSend(e.KeyData,composing);}
+    internal KeyEventArgs TestKey(Keys keyData){
+        var e=new KeyEventArgs(keyData);OnKeyDown(e);
+        if(!e.SuppressKeyPress&&(keyData==(Keys.Shift|Keys.Enter))){
+            var msg=Message.Create(Handle,0x0102,(IntPtr)13,(IntPtr)1);
+            WndProc(ref msg);
+        }
+        return e;
+    }
+}
+sealed class ChatForm : Form {
+    static readonly Color Paper=Color.FromArgb(238,244,240), White=Color.White, Ink=Color.FromArgb(24,52,43),
+        Sub=Color.FromArgb(71,96,86), Green=Color.FromArgb(24,86,69), Soft=Color.FromArgb(219,236,227),
+        Warn=Color.FromArgb(138,63,43);
+    readonly string project, folder, proof;
+    readonly RichTextBox chat = new RichTextBox();
+    Font chatNormal,chatBold;
+    readonly ComposerBox input = new ComposerBox();
+    readonly ComboBox mode = new ComboBox();
+    readonly Label status = new Label(), phone = new Label(), bar = new Label();
+    readonly Button send, stop, link, approve, deny, reset, forget, scan;
+    readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
+    readonly List<Dictionary<string,object>> transcript = new List<Dictionary<string,object>>();
+    Process bridge;
+    string token="", baseUrl="", pending="", peer="";
+    bool closing=false, ready=false, busy=false, lan=false, polling=false;
+    HttpWebRequest active;
+    readonly string[] modes={"talk","rewrite","learn"};
+
+    public ChatForm(string test) {
+        proof=test;
+        folder=AppDomain.CurrentDomain.BaseDirectory;
+        project=Path.Combine(folder,"QiYu_V1");
+        Text="栖语 · Windows 桌面版";
+        StartPosition=FormStartPosition.CenterScreen;
+        ClientSize=new Size(1070,725); MinimumSize=new Size(810,610);
+        AutoScaleMode=AutoScaleMode.Dpi;
+        Font=new Font("Microsoft YaHei UI",10);
+        BackColor=Paper; ForeColor=Ink;
+        if(proof!=null){ShowInTaskbar=false;Opacity=0;}
+        var root=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=2,Padding=new Padding(18,12,18,16)};
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,245));
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute,79));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        Controls.Add(root);
+
+        var hd=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=2,Margin=new Padding(0,0,0,8)};
+        hd.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,75));hd.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,25));
+        hd.RowStyles.Add(new RowStyle(SizeType.Absolute,40));hd.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        var brand=Label("栖语",23,true,Ink);hd.Controls.Add(brand,0,0);
+        hd.Controls.Add(Label("桌面版  /  Qwen3.5 4B",10,false,Sub),0,1);
+        status.Dock=DockStyle.Fill;status.TextAlign=ContentAlignment.MiddleRight;status.Text="正在启动…";status.ForeColor=Sub;
+        hd.Controls.Add(status,1,0);hd.SetRowSpan(status,2);
+        root.Controls.Add(hd,0,0);root.SetColumnSpan(hd,2);
+
+        var panel=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,
+            Padding=new Padding(15),BackColor=White,Margin=new Padding(0,0,11,0)};
+        root.Controls.Add(panel,0,1);
+        SideLabel(panel,"工作区",11,true,32);
+        reset=Button("新对话",false,200);reset.Click+=(s,e)=>Reset();panel.Controls.Add(reset);
+        var cfg=Button("模型设置",false,200);cfg.Click+=(s,e)=>OpenSettings();panel.Controls.Add(cfg);
+        SideLabel(panel,"手机和平板",11,true,42);
+        phone.Width=200;phone.Height=103;phone.Padding=new Padding(10,7,8,5);phone.BackColor=Soft;phone.ForeColor=Green;
+        phone.Text="未开启平板连接。\r\n只在同一个可信 Wi‑Fi 使用。";phone.AutoEllipsis=true;
+        panel.Controls.Add(phone);
+        link=Button("开启平板连接",true,200);link.Click+=async(s,e)=>await Command(lan?"lan-stop":"lan-start",null);panel.Controls.Add(link);
+        scan=Button("显示配对二维码",false,200);scan.Visible=false;scan.Click+=async(s,e)=>await ShowPairQr();panel.Controls.Add(scan);
+        approve=Button("允许这台设备",true,200);approve.Visible=false;approve.Click+=async(s,e)=>{
+            string id=pending,who=peer;
+            if(id.Length>0 && MessageBox.Show(this,"允许你正在操作的设备「"+who+"」连接这台电脑？","确认平板配对",
+                MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes)await Command("approve",id);
+        };panel.Controls.Add(approve);
+        deny=Button("拒绝申请",false,200);deny.Visible=false;deny.Click+=async(s,e)=>await Command("deny",pending);panel.Controls.Add(deny);
+        forget=Button("解除已配对设备",false,200);forget.Visible=false;forget.Click+=async(s,e)=>{
+            if(MessageBox.Show(this,"解除后，这台设备需要重新配对。","解除配对",MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes)await Command("revoke",null);
+        };panel.Controls.Add(forget);
+        var retry=Button("检查模型连接",false,200);retry.Click+=async(s,e)=>await Command("engine",null);panel.Controls.Add(retry);
+
+        var main=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=4,Padding=new Padding(13,10,13,11),BackColor=White,Margin=new Padding(0)};
+        main.RowStyles.Add(new RowStyle(SizeType.Absolute,39));main.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        main.RowStyles.Add(new RowStyle(SizeType.Absolute,26));main.RowStyles.Add(new RowStyle(SizeType.Absolute,82));root.Controls.Add(main,1,1);
+        var row=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false};
+        row.Controls.Add(new Label{Text="聊天方式",AutoSize=false,Width=78,Height=28,TextAlign=ContentAlignment.MiddleLeft});
+        mode.DropDownStyle=ComboBoxStyle.DropDownList;mode.Width=145;
+        mode.Items.AddRange(new object[]{"直接聊","改一段话","讲懂概念"});mode.SelectedIndex=0;
+        row.Controls.Add(mode);main.Controls.Add(row,0,0);
+        chat.Dock=DockStyle.Fill;chat.ReadOnly=true;chat.BorderStyle=BorderStyle.None;chat.BackColor=White;chat.ForeColor=Ink;
+        chat.Font=new Font(Font.FontFamily,11);chatNormal=chat.Font;chatBold=new Font(chatNormal,FontStyle.Bold);chat.DetectUrls=false;chat.AccessibleName="当前对话";
+        chat.Padding=new Padding(5);main.Controls.Add(chat,0,1);
+        bar.Dock=DockStyle.Fill;bar.AutoEllipsis=true;bar.TextAlign=ContentAlignment.MiddleLeft;bar.ForeColor=Sub;
+        bar.Text="Enter 发送 · Shift + Enter 换行 · 不保存聊天原文";main.Controls.Add(bar,0,2);
+        var compose=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1};
+        compose.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));compose.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,102));
+        input.Dock=DockStyle.Fill;input.Multiline=true;input.AcceptsReturn=true;input.ScrollBars=ScrollBars.Vertical;
+        input.Font=new Font(Font.FontFamily,11);input.AccessibleName="输入消息";input.MaxLength=2500;
+        compose.Controls.Add(input,0,0);
+        var buttons=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown};
+        send=Button("发送",true,91);send.Click+=async(s,e)=>{input.Focus();await SendFromBox();};
+        stop=Button("停止",false,91);stop.Visible=false;stop.Click+=(s,e)=>{var a=active;if(a!=null)a.Abort();};
+        buttons.Controls.Add(send);buttons.Controls.Add(stop);compose.Controls.Add(buttons,1,0);main.Controls.Add(compose,0,3);
+        input.KeyDown+=async(s,e)=>{if(input.IsSendKey(e)){e.SuppressKeyPress=true;await SendFromBox();}};
+        input.TextChanged+=(s,e)=>UpdateButtons();
+        timer.Interval=1750;timer.Tick+=async(s,e)=>await Poll();
+        Shown+=async(s,e)=>await StartUp();
+        FormClosing+=(s,e)=>CloseBridge();
+        Reset();UpdateButtons();
+    }
+
+    Label Label(string s,int size,bool bold,Color color){
+        return new Label{Text=s, Dock=DockStyle.Fill, TextAlign=ContentAlignment.MiddleLeft,
+            Font=new Font(Font.FontFamily,size,bold?FontStyle.Bold:FontStyle.Regular),ForeColor=color,AutoEllipsis=true};
+    }
+    void SideLabel(FlowLayoutPanel p,string text,int size,bool bold,int height){
+        var x=Label(text,size,bold,Sub);x.Dock=DockStyle.None;x.Width=200;x.Height=height;
+        p.Controls.Add(x);
+    }
+    Button Button(string s,bool primary,int w){
+        var b=new Button{Text=s,Width=w,Height=35,FlatStyle=FlatStyle.Flat,Margin=new Padding(0,2,0,5),
+            BackColor=primary?Green:White,ForeColor=primary?White:Green,UseVisualStyleBackColor=false};
+        b.FlatAppearance.BorderColor=primary?Green:Soft;return b;
+    }
+    void Footer(string text,bool warning){bar.ForeColor=warning?Warn:Sub;bar.Text=text;}
+    void UpdateButtons(){send.Enabled=ready&&!busy&&input.Text.Trim().Length>0;send.Visible=!busy;stop.Visible=busy;link.Enabled=baseUrl.Length>0;}
+    void Line(string message,Color color,bool bold) {
+        chat.SelectionStart=chat.TextLength;chat.SelectionLength=0;chat.SelectionColor=color;
+        chat.SelectionFont=bold?chatBold:chatNormal;
+        chat.SelectedText=message;chat.SelectionStart=chat.TextLength;chat.ScrollToCaret();
+    }
+    void Reset(){
+        if(busy){Footer("请先停止这条回复，再开启新对话。",true);return;}
+        transcript.Clear();chat.Clear();input.Clear();
+        Line("今天想聊什么？\r\n",Green,true);
+        Line("可以直接聊、改一段文字，或者让我讲懂一个概念。\r\n",Sub,false);
+        input.Focus();
+    }
+    async Task ShowPairQr(){
+        try{
+            var d=await Task.Run(()=>Query("/desktop/qr",null));
+            var bytes=Convert.FromBase64String(Str(d,"png"));
+            using(var stream=new MemoryStream(bytes))
+            using(var image=Image.FromStream(stream))
+            using(var f=new Form{Text="栖语 · 扫码配对",StartPosition=FormStartPosition.CenterParent,ClientSize=new Size(315,368),BackColor=White,MaximizeBox=false,MinimizeBox=false}){
+                var pic=new PictureBox{Dock=DockStyle.Fill,Image=image,SizeMode=PictureBoxSizeMode.Zoom,AccessibleName="栖语局域网配对二维码"};
+                var label=Label("用平板栖语扫码。不要转发这个二维码。",10,false,Sub);
+                label.Dock=DockStyle.Bottom;label.Height=45;label.TextAlign=ContentAlignment.MiddleCenter;
+                f.Controls.Add(pic);f.Controls.Add(label);f.ShowDialog(this);
+            }
+        }catch(Exception e){if(!closing)Footer(e.Message,true);}
+    }
+    void OpenSettings(){
+        try{
+            string f=Path.Combine(folder,"栖语模型配置.exe");
+            if(!File.Exists(f))throw new FileNotFoundException();
+            Process.Start(new ProcessStartInfo(f){WorkingDirectory=folder,UseShellExecute=true});
+        }catch(Exception){Footer("找不到模型配置工具。请确认它还在项目目录。",true);}
+    }
+    static string Str(Dictionary<string,object> x,string k){object v;return x.TryGetValue(k,out v)&&v!=null?Convert.ToString(v):"";}
+    static bool Bool(Dictionary<string,object> x,string k){object v;return x.TryGetValue(k,out v)&&v is bool&&(bool)v;}
+    static JavaScriptSerializer Json(){return new JavaScriptSerializer();}
+    static Dictionary<string,object> Obj(string s){return Json().Deserialize<Dictionary<string,object>>(s);}
+    HttpWebRequest Req(string path, bool post) {
+        var u=new Uri(baseUrl+path);var r=(HttpWebRequest)WebRequest.Create(u);
+        r.Proxy=null;r.AllowAutoRedirect=false;r.Timeout=65000;r.ReadWriteTimeout=130000;
+        r.Headers.Set("X-Qiyu-Desktop",token);
+        r.CookieContainer=new CookieContainer();r.CookieContainer.Add(u,new Cookie("qiyu",token,"/"));
+        if(post){r.Method="POST";r.ContentType="application/json; charset=utf-8";}
+        return r;
+    }
+    void Write(HttpWebRequest r,object payload) {
+        byte[] b=Encoding.UTF8.GetBytes(Json().Serialize(payload));r.ContentLength=b.Length;
+        using(var f=r.GetRequestStream())f.Write(b,0,b.Length);
+    }
+    Dictionary<string,object> Query(string route,Dictionary<string,object> data){
+        var q=Req(route,data!=null);
+        try{
+            if(data!=null)Write(q,data);
+            using(var r=q.GetResponse())using(var f=new StreamReader(r.GetResponseStream(),Encoding.UTF8))return Obj(f.ReadToEnd());
+        }catch(WebException ex){
+            if(ex.Response!=null)try{using(var res=ex.Response)using(var rd=new StreamReader(res.GetResponseStream(),Encoding.UTF8)){
+                var body=Obj(rd.ReadToEnd());var why=Str(body,"error");if(why.Length>0)throw new InvalidOperationException(why);
+            }}catch(InvalidOperationException){throw;}catch(Exception){}
+            throw;
+        }
+    }
+    void Boot(){
+        var py=Environment.GetEnvironmentVariable("QIYU_PYTHON");
+        if(String.IsNullOrWhiteSpace(py))py=Path.Combine(project,"runtime","python.exe");
+        var script=Path.Combine(project,"src","native_desktop.py");
+        if(!File.Exists(py)||!File.Exists(script))throw new FileNotFoundException("项目目录里的 QiYu_V1 目录不完整。");
+        var p=new ProcessStartInfo(py,"-X utf8 -u \""+script+"\""){
+            WorkingDirectory=project,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,
+            RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
+        bridge=new Process{StartInfo=p};
+        bridge.ErrorDataReceived+=(s,e)=>{};bridge.OutputDataReceived+=(s,e)=>{};
+        bridge.Start();bridge.BeginErrorReadLine();
+        var first=bridge.StandardOutput.ReadLine();
+        if(first==null)throw new InvalidOperationException("桌面连接服务没有启动。");
+        var o=Obj(first);int port=Convert.ToInt32(o["port"]);string id=Str(o,"token");
+        if(port<1||port>65535||!System.Text.RegularExpressions.Regex.IsMatch(id,"^[A-Za-z0-9_-]{32,100}$"))
+            throw new InvalidOperationException("桌面服务响应异常。");
+        baseUrl="http://127.0.0.1:"+port;token=id;
+        // Drain the now quiet stdout in a background worker; never print local auth data.
+        var child=bridge;Task.Run(()=>{try{child.StandardOutput.ReadToEnd();}catch(Exception){}});
+    }
+    async Task StartUp(){
+        try{
+            await Task.Run((Action)Boot);
+            if(closing)return;
+            var q=await Task.Run(()=>Query("/desktop/engine",new Dictionary<string,object>()));
+            if(closing)return;
+            Apply(q);timer.Start();
+            if(proof!=null){
+                TestRender();
+                if(ComposerBox.ShouldSend(Keys.Enter,true)||ComposerBox.ShouldSend(Keys.Control|Keys.Enter,true)||ComposerBox.ShouldSend(Keys.Shift|Keys.Enter,false))
+                    throw new InvalidOperationException("IME or newline would incorrectly submit.");
+                input.Text="请用一句";input.SelectionStart=input.TextLength;
+                var line=input.TestKey(Keys.Shift|Keys.Enter);
+                if(line.SuppressKeyPress||input.Text!="请用一句\r\n"||busy)throw new InvalidOperationException("Shift+Enter did not insert a newline.");
+                input.AppendText("很短的中文打招呼。");
+                var key=input.TestKey(Keys.Enter);
+                if(!key.SuppressKeyPress||!busy)throw new InvalidOperationException("Enter did not submit.");
+                var until=DateTime.UtcNow.AddSeconds(85);
+                while(busy&&DateTime.UtcNow<until)await Task.Delay(25);
+                bool ok=!busy&&input.TextLength==0;
+                if(!ok||!ready||transcript.Count!=2||!chat.Text.EndsWith(Str(transcript[1],"content").Replace("\r\n","\n")+"\n")||chat.Text.Contains("正在回复…"))throw new InvalidOperationException("Desktop streaming test did not produce a complete reply.");
+                File.WriteAllText(proof,"WINDOWS_NATIVE_ENTER_SEND_SHIFT_NEWLINE_AND_REAL_REPLY_PASS",Encoding.UTF8);
+                Close();
+            }
+        }catch(Exception e){
+            if(closing)return;
+            status.Text="需要检查模型";status.ForeColor=Warn;Footer(e.Message,true);
+            if(proof!=null){File.WriteAllText(proof,e.ToString(),Encoding.UTF8);Environment.ExitCode=1;Close();}
+        }
+    }
+    void Apply(Dictionary<string,object> d){
+        ready=Bool(d,"model_ready");lan=Bool(d,"lan_on");
+        status.Text=ready?"模型已就绪":"模型未连接";status.ForeColor=ready?Green:Warn;
+        pending=Str(d,"ticket");peer=Str(d,"pending");
+        string name=Str(d,"device"), address=Str(d,"address");
+        if(!lan)phone.Text="未开启平板连接。\r\n只在同一个可信 Wi‑Fi 使用。";
+        else if(peer.Length>0)phone.Text=(Bool(d,"approved")?"等待设备完成：":"待确认：")+peer+"\r\n"+address;
+        else if(name.Length>0)phone.Text="已信任："+name+"\r\n"+address;
+        else phone.Text=(Bool(d,"discover")?"等待平板查找":"自动发现不可用，可按地址连接")+"\r\n"+address;
+        approve.Visible=lan&&pending.Length>0&&!Bool(d,"approved");
+        deny.Visible=approve.Visible;forget.Visible=lan&&name.Length>0&&!approve.Visible;scan.Visible=lan&&name.Length==0&&!approve.Visible;
+        link.Text=lan?"关闭平板连接":"开启平板连接";
+        UpdateButtons();
+    }
+    async Task Poll(){
+        if(closing||polling||baseUrl.Length==0||busy)return;polling=true;
+        try{var d=await Task.Run(()=>Query("/desktop/status",null));if(!closing)Apply(d);}
+        catch(Exception){if(!closing){ready=false;status.Text="本地服务断开";UpdateButtons();}}
+        finally{polling=false;}
+    }
+    async Task Command(string op,string id){
+        if(baseUrl.Length==0||closing)return;
+        if(op=="lan-stop"&&MessageBox.Show(this,"这会断开正在连接的平板，不影响电脑聊天。","关闭平板连接",MessageBoxButtons.YesNo)==DialogResult.No)return;
+        Footer("正在处理…",false);link.Enabled=false;
+        try{
+            var data=new Dictionary<string,object>();if(id!=null)data["ticket"]=id;
+            var d=await Task.Run(()=>Query("/desktop/"+op,data));
+            if(!closing){Apply(d);Footer("Enter 发送 · Shift + Enter 换行 · 不保存聊天原文",false);if(!timer.Enabled)timer.Start();}
+        }catch(Exception e){if(!closing){Footer(e.Message,true);}}
+        finally{if(!closing)UpdateButtons();}
+    }
+    static Dictionary<string,object> Msg(string role,string s){return new Dictionary<string,object>{{"role",role},{"content",s}};}
+    async Task<bool> SendFromBox(){
+        string text=input.Text.Trim();
+        if(!ready||busy||text.Length==0||closing)return false;
+        int size=text.Length;
+        foreach(var m in transcript)size+=Str(m,"content").Length;
+        if(size>7500||transcript.Count>=20){Footer("对话太长，请先开一个新对话。",true);return false;}
+        var next=new List<Dictionary<string,object>>(transcript);next.Add(Msg("user",text));
+        var payload=new Dictionary<string,object>{{"mode",modes[mode.SelectedIndex]},{"messages",next}};
+        string preserved=chat.Rtf;
+        busy=true;input.Clear();AddTurn(text);Footer("正在回复…",false);UpdateButtons();
+        try{
+            var request=Req("/api/chat",true);active=request;
+            var result=await Task.Run(()=>{
+                Write(request,payload);var b=new StringBuilder();bool done=false;var pace=Stopwatch.StartNew();int queued=0;int painted=0;
+                using(var res=request.GetResponse())using(var stream=new StreamReader(res.GetResponseStream(),Encoding.UTF8)){
+                    string line;while((line=stream.ReadLine())!=null){
+                        if(line.Length==0)continue;
+                        var d=Obj(line);string why=Str(d,"error");
+                        if(why.Length>0)throw new InvalidOperationException(why);
+                        b.Append(Str(d,"text"));
+                        if(b.Length>24000)throw new InvalidOperationException("回复太长。");
+                        if(pace.ElapsedMilliseconds>65 && b.Length>0 && !closing){
+                            int end=b.Length,start=queued;
+                            if(end>start && (char.IsHighSurrogate(b[end-1])||b[end-1]=='\r'))end--;
+                            if(end>start){
+                                string part=b.ToString(start,end-start);int through=end;
+                                BeginInvoke((Action)(()=>{if(active==request&&!closing&&painted==start){Line(part,Ink,false);painted=through;}}));
+                                queued=end;
+                            }
+                            pace.Restart();
+                        }
+                        if(Bool(d,"done")){done=true;break;}
+                    }
+                }
+                if(!done||b.Length==0)throw new InvalidOperationException("没收到完整回复，请重试。");
+                return new Tuple<string,Func<int>>(b.ToString(),()=>painted);
+            });
+            if(closing)return false;
+            string answer=result.Item1;
+            int shown=result.Item2();active=null;
+            Line(answer.Substring(shown)+"\n",Ink,false);transcript.Add(Msg("user",text));
+            transcript.Add(Msg("assistant",answer.Substring(0,Math.Min(2500,answer.Length))));
+            Footer("Enter 发送 · Shift + Enter 换行 · 不保存聊天原文",false);return true;
+        }catch(Exception e){
+            if(closing)return false;
+            active=null;RestoreChat(preserved);
+            if(input.Text.Length==0)input.Text=text;
+            var x=e as WebException;
+            Footer(x!=null&&x.Status==WebExceptionStatus.RequestCanceled?"已停止。原输入已保留。":e.Message+" 原输入已保留。",true);
+            return false;
+        }finally{active=null;busy=false;if(!closing)UpdateButtons();}
+    }
+    void AddTurn(string text){
+        Line("\n你\n",Green,true);Line(text+"\n",Ink,false);Line("\n栖语\n",Green,true);
+    }
+    void RestoreChat(string rtf){
+        chat.Rtf=rtf;chat.SelectionStart=chat.TextLength;chat.ScrollToCaret();
+    }
+    void TestRender(){
+        chat.Clear();
+        AddTurn("第一问\n第二行");
+        Line("第一段",Ink,false);Line("\n第二段\n",Ink,false);
+        AddTurn("接着问");Line("第二答\n",Ink,false);
+        string expected="\n你\n第一问\n第二行\n\n栖语\n第一段\n第二段\n\n你\n接着问\n\n栖语\n第二答\n";
+        if(chat.Text!=expected)throw new InvalidOperationException("Render mismatch: "+chat.Text.Replace("\n","|"));
+        string rtf=chat.Rtf;
+        AddTurn("中断");Line("暂时",Ink,false);RestoreChat(rtf);
+        if(chat.Text!=expected)throw new InvalidOperationException("Cancelled turn left visible content.");
+        Reset();
+    }
+    void CloseBridge(){
+        closing=true;timer.Stop();if(active!=null)active.Abort();
+        if(bridge!=null)try{bridge.StandardInput.Close();}catch(Exception){}
+    }
+    [STAThread] static void Main(string[] args) {
+        Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+        string proof=args.Length==2&&args[0]=="--self-test"?args[1]:null;
+        Application.Run(new ChatForm(proof));
+    }
+}
+}
