@@ -4,6 +4,7 @@ __pycache__/
 *.db
 *.db-wal
 *.db-shm
+private-signing/
 *.p12
 *.jks
 *.keystore

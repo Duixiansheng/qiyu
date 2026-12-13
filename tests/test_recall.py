@@ -36,6 +36,7 @@ with tempfile.TemporaryDirectory() as d:
   INSERT INTO actors VALUES('desktop','电脑用户');
   INSERT INTO messages VALUES(1,'desktop','0123456789abcdef','user','2026-12-13T09:00:00.000000+00:00','V8 保存的电影原话。');
   """)
+ c.close()
  a=Archive(p)
  assert a.query(DESKTOP,term='电影')[0]['body']=='V8 保存的电影原话。'
  a.save(DESKTOP,uuid.uuid4().hex,'user','查记忆 电脑用户 昨天 电影',kind='recall')

@@ -9,8 +9,9 @@ import android.os.SystemClock;
 final class SharedDiscovery {
     private static final int PORT=18774;
     static String locate(String fingerprint){
-        if(fingerprint==null||!fingerprint.matches("[0-9a-f]{64}"))return null;
-        byte[] request=("QIYU7 "+fingerprint).getBytes(StandardCharsets.US_ASCII);
+        if(fingerprint==null||(!fingerprint.isEmpty()&&!fingerprint.matches("[0-9a-f]{64}")))return null;
+        String prefix=fingerprint.isEmpty()?"QIYU14 ":"QIYU7 ";
+        byte[] request=(fingerprint.isEmpty()?"QIYU14?":"QIYU7 "+fingerprint).getBytes(StandardCharsets.US_ASCII);
         try(DatagramSocket s=new DatagramSocket()){
             s.setBroadcast(true);s.setSoTimeout(250);
             send(s,request,InetAddress.getByName("255.255.255.255"));
@@ -25,9 +26,9 @@ final class SharedDiscovery {
                 DatagramPacket m=new DatagramPacket(new byte[128],128);
                 try{s.receive(m);}catch(SocketTimeoutException e){continue;}
                 String value=new String(m.getData(),0,m.getLength(),StandardCharsets.US_ASCII);
-                if(!value.startsWith("QIYU7 "))continue;
+                if(!value.startsWith(prefix))continue;
                 try {
-                    String host=Wire.normalize(value.substring(6));
+                    String host=Wire.normalize(value.substring(prefix.length()));
                     if(host.equals("http://"+m.getAddress().getHostAddress()+":8769"))return host;
                 }catch(IllegalArgumentException ignored){}
             }
