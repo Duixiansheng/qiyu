@@ -72,7 +72,11 @@ with tempfile.TemporaryDirectory() as td:
     assert call(lan,'/api/profile',{'temperature':3},x,trusted)[0]==400
     assert call(lan,'/api/profile',context=trusted)[0]==401
     assert '电脑角色' not in call(lan,'/api/profile',token=x,context=trusted)[2]
-    assert chat(lan,'测试手机设定',x,trusted)[0]==200
+    assert "月牙专用称呼" in chat(lan,"我是谁？",x,trusted)[2]
+    assert "电脑昵称" in chat(desk,"我叫什么名字",desk.session,desktop=True)[2]
+    assert "我是栖语" in chat(lan,"你是谁",x,trusted)[2]
+    assert "自动记忆已开启" in chat(lan,"查看共同记忆",x,trusted)[2]
+    assert chat(lan,'测试手机设定' ,x,trusted)[0]==200
     assert '月牙专用称呼' in seen[-1]['messages'][0]['content']
     assert '本机专用设定' in seen[-1]['messages'][0]['content']
     assert seen[-1]['options']['temperature']==0.23

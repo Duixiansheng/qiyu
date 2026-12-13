@@ -53,7 +53,7 @@ sealed class ChatForm : Form {
         proof=test;
         folder=AppDomain.CurrentDomain.BaseDirectory;
         project=Path.Combine(folder,"QiYu_V1");
-        Text="栖语 V13 · 双人空间";
+        Text="栖语 V13.1 · 双人空间";
         StartPosition=FormStartPosition.CenterScreen;
         ClientSize=new Size(1070,725); MinimumSize=new Size(810,610);
         AutoScaleMode=AutoScaleMode.Dpi;
@@ -100,7 +100,7 @@ sealed class ChatForm : Form {
         phone.Text="未开启手机连接。\r\n电脑与手机分开聊天。";phone.AutoEllipsis=true;
         panel.Controls.Add(phone);
         link=Button("开启平板连接",true,200);link.Click+=async(s,e)=>await Command(lan?"lan-stop":"lan-start",null);panel.Controls.Add(link);
-        scan=Button("添加手机",false,200);scan.Visible=false;scan.Click+=async(s,e)=>await ShowPairQr();panel.Controls.Add(scan);
+        scan=Button("添加手机",true,200);scan.Visible=false;scan.Click+=async(s,e)=>await ShowPairQr();panel.Controls.Add(scan);
         approve=Button("允许这台设备",true,200);approve.Visible=false;approve.Click+=async(s,e)=>{
             string id=pending,who=peer;
             if(id.Length>0 && MessageBox.Show(this,"允许你正在操作的设备「"+who+"」连接这台电脑？","确认平板配对",
@@ -355,8 +355,8 @@ sealed class ChatForm : Form {
         string name=Str(d,"device"), address=Str(d,"address");
         if(!lan)phone.Text="未开启手机连接。\r\n电脑与手机分开聊天。";
         else if(peer.Length>0)phone.Text=(Bool(d,"approved")?"等待设备完成：":"待确认：")+peer+"\r\n"+address;
-        else if(name.Length>0)phone.Text="已信任："+name+"\r\n"+address;
-        else phone.Text=(Bool(d,"discover")?"等待平板查找":"自动发现不可用，可按地址连接")+"\r\n"+address;
+        else if(name.Length>0)phone.Text="已配对："+name+"\r\n"+address;
+        else phone.Text=(Bool(d,"discover")?"请点下方「添加手机」":"请点下方「添加手机」")+"\r\n"+address;
         approve.Visible=lan&&pending.Length>0&&!Bool(d,"approved");
         deny.Visible=approve.Visible;forget.Visible=lan&&Bool(d,"has_identity")&&!approve.Visible;scan.Visible=lan&&!Bool(d,"has_identity");
         link.Text=lan?"关闭平板连接":"开启平板连接";

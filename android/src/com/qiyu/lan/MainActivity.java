@@ -82,7 +82,6 @@ public final class MainActivity extends Activity {
     @Override protected void onResume(){
         super.onResume(); foreground=true;
         if(chatVisible&&!ready&&active==null)manualCheck();
-        else if(!chatVisible&&active==null)beginAuto(true);
     }
     @Override protected void onPause(){
         foreground=false; cancelAuto();ui.removeCallbacks(recheck);
@@ -160,22 +159,22 @@ public final class MainActivity extends Activity {
         LinearLayout card=col();card.setPadding(dp(18),dp(17),dp(18),dp(17));
         card.setBackground(box(WHITE,22,LINE));c.addView(card,lp(-1,-2));
         card.addView(text("设备连接",14,GREEN,true));gap(card,7);
-        card.addView(text("找到你的电脑",27,INK,true));gap(card,8);
-        card.addView(text("同一个可信 Wi-Fi 下，栖语会查找电脑。首次确认，之后自动连回。",15,SOFT,false));
+        card.addView(text("加入双人空间",27,INK,true));gap(card,8);
+        card.addView(text("电脑打开「栖语共享版」，点「开启平板连接」→「添加手机」。两台设备连接同一 Wi-Fi，再扫描电脑上的二维码。",15,SOFT,false));
         gap(card,15);
-        status=text(msg.isEmpty()?"等待查找":msg,14,msg.isEmpty()?SOFT:RED,false);
+        status=text(msg.isEmpty()?"已配对过？在电脑的「管理设备 / 换绑」中重新生成二维码。":msg,14,msg.isEmpty()?SOFT:RED,false);
         status.setPadding(dp(12),dp(9),dp(12),dp(9));status.setBackground(box(PALE,12,0));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         card.addView(status,lp(-1,-2));gap(card,13);
-        findButton=button("查找电脑",true,()->{
+        findButton=button("查找旧版电脑",false,()->{
             if(searching){cancelAuto();say("已取消查找。点「查找电脑」可以重试。",false);}
             else beginAuto(true);
-        });card.addView(findButton,lp(-1,-2));
+        });card.addView(button("扫描共享空间二维码",true,()->startActivityForResult(new Intent(this,ScanActivity.class),83)),lp(-1,-2));
         gap(c,14);
         LinearLayout backup=col();
         backup.setVisibility(View.GONE);
-        Button more=button("其他连接方式",false,()->backup.setVisibility(backup.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
-        c.addView(button("扫描共享空间二维码",false,()->startActivityForResult(new Intent(this,ScanActivity.class),83)),lp(-1,-2));gap(c,8);
+        Button more=button("旧版连接（不共享记忆）",false,()->backup.setVisibility(backup.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
+        backup.addView(findButton,lp(-1,-2));gap(backup,8);
         c.addView(more,lp(-1,-2));c.addView(backup,lp(-1,-2));gap(backup,8);
         backup.addView(button("扫描电脑二维码",false,()->startActivityForResult(new Intent(this,ScanActivity.class),83)),lp(-1,-2));gap(backup,12);
         address=field("电脑地址，例如 192.168.1.23:8767",false,80);address.setText(draftAddress);backup.addView(address,lp(-1,-2));gap(backup,7);
@@ -183,10 +182,10 @@ public final class MainActivity extends Activity {
         backup.addView(pin,lp(-1,-2));gap(backup,8);
         connect=button("按地址连接",false,this::pair);backup.addView(connect,lp(-1,-2));gap(backup,12);
         if(!host.isEmpty()&&Wire.validToken(cookie)){gap(c,8);c.addView(button("返回已连接的聊天",false,()->{showChat();manualCheck();}),lp(-1,-2));}
-        gap(c,12);c.addView(text("消息在电脑上处理；聊天默认不留历史。",13,SOFT,false));
+        gap(c,12);c.addView(text("双人空间会在电脑保存聊天。双方的普通发言可供栖语回答时参考。",13,SOFT,false));
     }
     private void say(String msg,boolean error){if(status!=null){status.setText(msg);status.setTextColor(error?RED:SOFT); status.setVisibility(chatVisible&&ready&&!error&&(msg.equals("模型已就绪")||msg.equals("正在等待或生成回复…"))?View.GONE:View.VISIBLE);}
-        if(findButton!=null&&!chatVisible)findButton.setText(searching?"取消查找":"查找电脑");
+        if(findButton!=null&&!chatVisible)findButton.setText(searching?"取消查找":"查找旧版电脑");
     }
     private void keyboardOff(){View v=getCurrentFocus(); if(v!=null)((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(v.getWindowToken(),0);}
     private void remember(){ prefs.edit().putString("host",host).putString("session",cookie).putBoolean("autoTrusted",autoTrusted).apply(); }
@@ -415,7 +414,7 @@ public final class MainActivity extends Activity {
     private void profileEditor(JSONObject value,String saved,String url,String fp){
         ScrollView sc=new ScrollView(this);LinearLayout body=col();body.setPadding(dp(22),dp(4),dp(22),dp(10));
         sc.addView(body);
-        body.addView(text("仅影响这个身份；设定不进入共享记录。",13,SOFT,false),lp(-1,-2));gap(body,12);
+        body.addView(text("称呼是栖语叫你的名字，配对名用于识别设备。设定仅对你生效。",13,SOFT,false),lp(-1,-2));gap(body,12);
         body.addView(text("希望栖语怎么称呼你",14,INK,true),lp(-1,-2));gap(body,5);
         EditText nickname=field("可以留空",false,24);
         nickname.setText(value.optString("nickname",""));body.addView(nickname,lp(-1,-2));gap(body,12);
@@ -468,7 +467,7 @@ public final class MainActivity extends Activity {
         menu.setOnClickListener(this::openChatMenu);top.addView(menu,lp(46,46));
         LinearLayout title=col();title.setGravity(Gravity.CENTER_HORIZONTAL);
         TextView name=text("栖语",19,INK,true);name.setGravity(Gravity.CENTER);title.addView(name,lp(-1,-2));
-        modelLabel=text(fingerprint.isEmpty()?"本地模型":(actorName.isEmpty()?"共享空间":"共享 · "+actorName),12,SOFT,false);modelLabel.setGravity(Gravity.CENTER);title.addView(modelLabel,lp(-1,-2));
+        modelLabel=text(fingerprint.isEmpty()?"本地模型":(actorName.isEmpty()?"共享空间":"已配对 · "+actorName),12,SOFT,false);modelLabel.setGravity(Gravity.CENTER);title.addView(modelLabel,lp(-1,-2));
         title.setContentDescription("聊天方式");title.setOnClickListener(v->pickMode());title.setFocusable(true);
         top.addView(title,new LinearLayout.LayoutParams(0,-2,1f));
         top.addView(icon("new","新对话",false,this::requestNewChat),lp(46,46));
@@ -553,7 +552,7 @@ public final class MainActivity extends Activity {
     }
     private void selectMode(int i){
         mode=values[i];if(input!=null)input.setHint(hints[i]);
-        if(modelLabel!=null)modelLabel.setText(!fingerprint.isEmpty()?(actorName.isEmpty()?"共享空间":"共享 · "+actorName):i==0?"本地模型":labels[i]);
+        if(modelLabel!=null)modelLabel.setText(!fingerprint.isEmpty()?(actorName.isEmpty()?"共享空间":"已配对 · "+actorName):i==0?"本地模型":labels[i]);
         if(chatModes!=null)for(int k=0;k<chatModes.getChildCount();k++){
             View b=chatModes.getChildAt(k);
             b.setBackground(box(values[i].equals(b.getTag())?PALE:WHITE,24,LINE));
@@ -602,7 +601,7 @@ public final class MainActivity extends Activity {
     }
     private void settings(){
         if(pendingBot!=null)stopChat();else stopWire();
-        new android.app.AlertDialog.Builder(this).setTitle("连接设置").setMessage("更换电脑地址或清除手机上的配对。聊天内容不会保存。")
+        new android.app.AlertDialog.Builder(this).setTitle("连接设置").setMessage("更换连接或解除本机配对。解除配对不会删除电脑上的历史。")
             .setPositiveButton("更换地址",(dialog,which)->{draftAddress=host;showPair("");})
             .setNeutralButton("解除配对",(dialog,which)->{
                 final String b=host,c=cookie,pairFp=fingerprint;
@@ -638,10 +637,10 @@ public final class MainActivity extends Activity {
                     response=new Wire(connected,fp).status(saved);
                 }
                 final JSONObject s=response;final String endpoint=connected;
-                runOnUiThread(()->{if(!validView(n))return;active=null;ready=s.optBoolean("ready");actorName=s.optString("actor","");if(!fingerprint.isEmpty()){host=endpoint;prefs.edit().putString("host",host).apply();if(modelLabel!=null)modelLabel.setText("共享 · "+actorName);}showButtons(false);say(s.optString("message"),!ready);
+                runOnUiThread(()->{if(!validView(n))return;active=null;ready=s.optBoolean("ready");actorName=s.optString("actor","");if(!fingerprint.isEmpty()){host=endpoint;prefs.edit().putString("host",host).apply();if(modelLabel!=null)modelLabel.setText("已配对 · "+actorName);}showButtons(false);say(s.optString("message"),!ready);
                     if(ready)retries=0;else retryCheck();});
             }catch(Exception e){
-                runOnUiThread(()->{if(!validView(n))return;active=null;if(e instanceof Wire.HttpFailure&&((Wire.HttpFailure)e).code==401){forget();showPair(err(e));beginAuto(true);}else{say(err(e),true);showButtons(false);retryCheck();}});
+                runOnUiThread(()->{if(!validView(n))return;active=null;if(e instanceof Wire.HttpFailure&&((Wire.HttpFailure)e).code==401){forget();showPair(err(e));}else{say(err(e),true);showButtons(false);retryCheck();}});
             }
         },"qiyu-status").start();
     }
@@ -696,7 +695,7 @@ public final class MainActivity extends Activity {
                 });
             }catch(Exception e){runOnUiThread(()->{
                 if(!validView(n))return;
-                if(e instanceof Wire.HttpFailure&&((Wire.HttpFailure)e).code==401){active=null;forget();showPair(err(e));beginAuto(true);}
+                if(e instanceof Wire.HttpFailure&&((Wire.HttpFailure)e).code==401){active=null;forget();showPair(err(e));}
                 else{
                     if(pendingUser!=null)bubbles.removeView((View)pendingUser.getParent());
                     if(pendingBot!=null)bubbles.removeView((View)pendingBot.getParent());

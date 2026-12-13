@@ -179,6 +179,15 @@ class Archive:
             return [dict(r) for r in d.execute("""SELECT id,body,actor=? AS mine FROM notes
                 ORDER BY id DESC""",(actor,))]
 
+    @staticmethod
+    def identity_question(text):
+        compact=re.sub(r"[\s，。？！,.!?～~]+","",text).lower()
+        if compact in {"我是谁","我叫什么","我叫什么名字","你知道我是谁吗","你还记得我是谁吗","你记得我叫什么吗","你怎么称呼我","你叫我什么","我的昵称是什么"}:
+            return "user"
+        if compact in {"你是谁","你叫什么","你叫什么名字","你叫什么呀","你是哪个","你是栖语吗"}:
+            return "assistant"
+        return None
+
     def ordinary(self,actor,question):
         """Return recent and topic-matched user messages, balanced across both speakers."""
         import json
@@ -192,6 +201,8 @@ class Archive:
                 rows=d.execute("""SELECT id,ts,body FROM messages
                     WHERE actor=? AND shared=1 AND role='user' AND kind='chat'
                     ORDER BY id DESC LIMIT 400""",(person,)).fetchall()
+                rows=[r for r in rows if not self.identity_question(r["body"])
+                      and r["body"].strip(" ！。!?？~").lower() not in {"你好","hi","hello","嗨","在吗","嗯","好的","谢谢"}]
                 recent=rows[:2]
                 ranked=sorted(((len(keys & terms(r["body"])),r["id"],r)
                                for r in rows[2:]),reverse=True)
@@ -226,6 +237,13 @@ class Archive:
 
     def recall(self,text,actor):
         text=text.strip()
+        identity=self.identity_question(text)
+        if identity=="user":
+            nick=self.profile(actor)["nickname"]
+            if nick:return f"你是{nick}呀。"
+            return "你正在用电脑和我聊天。你想让我怎么称呼你？" if actor==DESKTOP else f"我这里的配对名是「{self.name(actor)}」。你想让我怎么称呼你？"
+        if identity=="assistant":
+            return "我是栖语，你们俩的 AI 助手。你们可以分开和我聊，我也会记得你们聊过的事。"
         if text.startswith("共同记住"):
             body=text[4:].lstrip(" ：:，,").strip()
             if not 1<=len(body)<=120:
@@ -247,7 +265,13 @@ class Archive:
             return "已删除。之前对话中提到的内容仍可能保留，请新建对话。" if ok else "没有这条记忆，或它由对方添加。"
         if text in ("共同记忆","查看共同记忆","我们的记忆"):
             lines=[f"#{n['id']} · {'我' if n['mine'] else '对方'}：{n['body']}" for n in self.notes(actor)]
-            return ("置顶记忆（普通聊天另行自动参考）\n"+"\n".join(lines)) if lines else "暂无置顶记忆。普通聊天已自动共享，直接提问即可。"
+            with self.db() as d:
+                counts=dict(d.execute("""SELECT actor,count(*) FROM messages WHERE role='user'
+                  AND shared=1 AND kind='chat' AND (actor='desktop' OR actor IN
+                  (SELECT actor FROM credentials WHERE revoked IS NULL)) GROUP BY actor"""))
+            mine=counts.get(actor,0)
+            status=f"自动记忆已开启 · 可参考的普通发言\n我 {mine} 条，对方 {sum(counts.values())-mine} 条。\n直接问「对方最近聊了什么？」就可以。"
+            return status+"\n\n置顶记忆\n"+("\n".join(lines) if lines else "还没有置顶内容。普通聊天无需置顶。")
 
         if text.startswith("查看原文 "):
             key=text.split()[-1]
