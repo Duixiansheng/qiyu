@@ -90,7 +90,7 @@ class Handler(BaseHTTPRequestHandler):
     def body(self):
         try:
             n = int(self.headers.get("Content-Length","0"))
-            if not 0 < n <= 64000 or self.headers.get_content_type()!="application/json":
+            if not 0 < n <= (240000 if hasattr(self.server,"desktop") else 64000) or self.headers.get_content_type()!="application/json":
                 raise ValueError
             value = json.loads(self.rfile.read(n))
             if not isinstance(value,dict):
@@ -158,14 +158,14 @@ class Handler(BaseHTTPRequestHandler):
         clean=[]
         for i,m in enumerate(messages):
             role="user" if i%2==0 else "assistant"
-            if not isinstance(m,dict) or m.get("role")!=role or not isinstance(m.get("content"),str) or not 0<len(m["content"].strip())<=2500:
+            if not isinstance(m,dict) or m.get("role")!=role or not isinstance(m.get("content"),str) or not 0<len(m["content"].strip())<=(24000 if i%2 and getattr(self,"has_slot",False) else 2500):
                 self.respond(400,{"error":"每条消息限 2500 字，请缩短内容或新建对话。"})
                 return
             clean.append({"role":role,"content":m["content"]})
-        if clean[-1]["role"]!="user" or sum(len(m["content"]) for m in clean)>7500:
+        if clean[-1]["role"]!="user" or sum(len(m["content"]) for m in clean)>(32000 if getattr(self,"has_slot",False) else 7500):
             self.respond(400,{"error":"本次对话太长，请新建对话。"})
             return
-        if not self.server.job.acquire(blocking=False):
+        if not getattr(self,"has_slot",False) and not self.server.job.acquire(blocking=False):
             self.respond(429,{"error":"电脑还在处理上一条，请稍后重试。"})
             return
         conn=self.server.engine()
@@ -211,7 +211,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass
         finally:
             conn.close()
-            self.server.job.release()
+            if not getattr(self,"has_slot",False):self.server.job.release()
     def emit(self,obj):
         self.wfile.write(encode(obj)+b"\n")
         self.wfile.flush()

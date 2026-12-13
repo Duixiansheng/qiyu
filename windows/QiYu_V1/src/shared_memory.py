@@ -9,7 +9,7 @@ CHINA = timezone(timedelta(hours=8))
 DESKTOP = 'desktop'
 TOKEN = re.compile(r'[A-Za-z0-9_-]{43}')
 MID = re.compile(r'[a-zA-Z0-9_-]{16,64}')
-NOTICE = '共享空间内的新聊天会保存在这台电脑，已配对成员均可查询。'
+NOTICE = '普通聊天自动共享记忆，另一方可能通过回答了解你的发言。个人设定分开。'
 COMMAND = re.compile(r'^(?:查记忆|查看记忆|查聊天记录|查记录)[：:，,\s]*')
 NATURAL = re.compile(r'^(?:(?:你知道|你记得|请问)\s*)?(我|对方|他|她|电脑用户)(今天|昨天|昨日|前天|刚才|最近)?\s*(?:都|曾经|之前)?(?:跟你|和你|对你)?\s*(?:说了什么|说了啥|说过什么|聊了什么|聊了啥)[吗？?。！!\s]*$')
 def digest(value):
@@ -36,6 +36,8 @@ class Archive:
                 CREATE TABLE IF NOT EXISTS actors(id TEXT PRIMARY KEY,label TEXT NOT NULL UNIQUE COLLATE NOCASE);
                 CREATE TABLE IF NOT EXISTS credentials(hash TEXT PRIMARY KEY, actor TEXT NOT NULL REFERENCES actors(id), created TEXT NOT NULL, revoked TEXT);
                 CREATE UNIQUE INDEX IF NOT EXISTS one_active_device ON credentials(actor) WHERE revoked IS NULL;
+                CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    actor TEXT NOT NULL REFERENCES actors(id), body TEXT NOT NULL, UNIQUE(actor,body));
                 CREATE TABLE IF NOT EXISTS profiles(actor TEXT PRIMARY KEY REFERENCES actors(id),
                     nickname TEXT NOT NULL, persona TEXT NOT NULL, temperature REAL);
                 CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, actor TEXT NOT NULL REFERENCES actors(id),
@@ -54,6 +56,8 @@ class Archive:
             """)
             d.execute('BEGIN IMMEDIATE')
             columns={c['name'] for c in d.execute('PRAGMA table_info(messages)')}
+            if 'shared' not in columns:
+                d.execute("ALTER TABLE messages ADD COLUMN shared INTEGER NOT NULL DEFAULT 0")
             if 'kind' not in columns:d.execute("ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat'")
     @contextmanager
     def db(self):
@@ -99,7 +103,7 @@ class Archive:
             d.execute('INSERT OR IGNORE INTO messages(actor,turn,role,ts,body,kind) VALUES(?,?,?,?,?,?)',(actor,turn,role,stamp(when),body,kind))
             row=d.execute('SELECT body FROM messages WHERE actor=? AND turn=? AND role=?',(actor,turn,role)).fetchone()
             if row[0]!=body:raise ValueError('消息编号已被使用。')
-    def query(self,who=None,start=None,end=None,term='',limit=8,role='user'):
+    def query(self,who=None,start=None,end=None,term='',limit=8,role='user',offset=0):
         sql='SELECT m.id,m.role,m.ts,m.body,a.label FROM messages m JOIN actors a ON a.id=m.actor'
         filters=['m.role=?',"m.kind='chat'"];args=[role]
         if who:filters.append('m.actor=?');args.append(who)
@@ -111,7 +115,7 @@ class Archive:
                 filters.append('m.id IN (SELECT rowid FROM message_index WHERE message_index MATCH ?)')
                 args.append('"'+term.replace('"','""')+'"')
         with self.db() as d:
-            rows=d.execute(sql+' WHERE '+' AND '.join(filters)+' ORDER BY m.ts DESC,m.id DESC LIMIT ?',(*args,min(limit,20))).fetchall()
+            rows=d.execute(sql+' WHERE '+' AND '.join(filters)+' ORDER BY m.ts DESC,m.id DESC LIMIT ? OFFSET ?',(*args,min(limit,20),offset)).fetchall()
         return [dict(r) for r in rows]
     def profile(self,actor):
         with self.db() as d:
@@ -141,29 +145,143 @@ class Archive:
             if actor!=DESKTOP:return DESKTOP
             other=[d['id'] for d in self.devices() if d['active']]
             if len(other)==1:return other[0]
-            raise ValueError('有多台手机，请告诉我设备名。例如：查记忆 手机 A 昨天')
+            raise ValueError('没找到可用的对方身份，只能查询自己的原话')
         if value in ("电脑用户",):return DESKTOP
         with self.db() as d:
             row=d.execute("SELECT id FROM actors WHERE label=? COLLATE NOCASE AND id!='assistant_reserved'",(value,)).fetchone()
             if not row:raise ValueError('没找到这个身份；请用配对时显示的名字。')
             return row[0]
+    def recent(self,actor):
+        with self.db() as d:
+            rows=d.execute("""SELECT u.body AS q,a.body AS r FROM messages u JOIN messages a
+              ON a.actor=u.actor AND a.turn=u.turn AND a.role='assistant'
+              WHERE u.actor=? AND u.role='user' AND u.kind='chat' ORDER BY u.id DESC LIMIT 10""",(actor,)).fetchall()
+        return [{"role":role,"content":row[col]} for row in reversed(rows)
+                for role,col in (("user","q"),("assistant","r"))]
+
+    def finish(self,actor,turn,question,answer):
+        if not answer.strip() or len(answer)>24000:
+            raise ValueError("回复为空或太长。")
+        with self.db() as d:
+            for role,body in (("user",question),("assistant",answer)):
+                d.execute("INSERT INTO messages(actor,turn,role,ts,body,kind,shared) VALUES(?,?,?,?,?,'chat',?)",
+                          (actor,turn,role,stamp(),body,int(role=='user')))
+
+    def replay(self,actor,turn,question):
+        with self.db() as d:
+            rows=dict(d.execute("SELECT role,body FROM messages WHERE actor=? AND turn=?",(actor,turn)))
+        if rows and rows.get("user")!=question:
+            raise ValueError("该消息编号已使用。")
+        return rows.get("assistant")
+
+    def notes(self,actor):
+        with self.db() as d:
+            return [dict(r) for r in d.execute("""SELECT id,body,actor=? AS mine FROM notes
+                ORDER BY id DESC""",(actor,))]
+
+    def ordinary(self,actor,question):
+        """Return recent and topic-matched user messages, balanced across both speakers."""
+        import json
+        def terms(s):
+            return {word[i:i+2] for word in re.findall(r'[\w]+',s.lower())
+                    for i in range(len(word)-1)}
+        keys=terms(question)
+        selected=[]
+        with self.db() as d:
+            for person in (DESKTOP, *(p["id"] for p in self.devices() if p["active"])):
+                rows=d.execute("""SELECT id,ts,body FROM messages
+                    WHERE actor=? AND shared=1 AND role='user' AND kind='chat'
+                    ORDER BY id DESC LIMIT 400""",(person,)).fetchall()
+                recent=rows[:2]
+                ranked=sorted(((len(keys & terms(r["body"])),r["id"],r)
+                               for r in rows[2:]),reverse=True)
+                recent.extend(r for score,_,r in ranked[:3] if score)
+                who="当前用户" if person==actor else "对方"
+                for row in recent:
+                    body=row["body"]
+                    if body.startswith("我") and not body.startswith("我们"):
+                        body=who+body[1:]
+                    if len(body)>300:
+                        pos=max((body.lower().find(k) for k in keys),default=-1)
+                        start=max(0,pos-120)
+                        body=("…" if start else "")+body[start:start+300]+"…"
+                    when=datetime.fromisoformat(row["ts"]).astimezone(CHINA).strftime("%Y-%m-%d %H:%M")
+                    selected.append((row["id"],f"{when} {who}曾说："+json.dumps(body,ensure_ascii=False)))
+        return "\n".join(line for _,line in sorted(selected))
+
+    def context(self,actor,question=""):
+        # Store facts separately from transcripts. Never include either user's settings here.
+        import json
+        facts=[]
+        for n in self.notes(actor):
+            who="当前用户" if n["mine"] else "对方"
+            body=n["body"]
+            if body.startswith("我") and not body.startswith("我们"):
+                body=who+body[1:]
+            facts.append(who+"分享的事实："+json.dumps(body,ensure_ascii=False))
+        if question:
+            history=self.ordinary(actor,question)
+            if history:facts.append("普通对话摘录（北京时间，从旧到新）\n"+history)
+        return "\n".join(facts) or "暂无共同记忆。"
+
     def recall(self,text,actor):
+        text=text.strip()
+        if text.startswith("共同记住"):
+            body=text[4:].lstrip(" ：:，,").strip()
+            if not 1<=len(body)<=120:
+                return "请在「共同记住」后写 1 到 120 字。"
+            with self.db() as d:
+                d.execute("BEGIN IMMEDIATE")
+                if d.execute("SELECT 1 FROM notes WHERE actor=? AND body=?",(actor,body)).fetchone():
+                    return "这条已经记下了。"
+                if d.execute("SELECT count(*) FROM notes WHERE actor=?",(actor,)).fetchone()[0]>=8:
+                    return "每人可写 8 条，请先查看共同记忆，忘掉过期的内容。"
+                number=d.execute("INSERT INTO notes(actor,body) VALUES(?,?)",(actor,body)).lastrowid
+            return f"已写入共同记忆 #{number}，双方都可查看。"
+        if text.startswith("忘掉共同记忆"):
+            key=text[6:].strip(" #：:")
+            if not re.fullmatch("[0-9]{1,15}",key):
+                return "例如「忘掉共同记忆 3」，只能删除自己写的条目。"
+            with self.db() as d:
+                ok=d.execute("DELETE FROM notes WHERE actor=? AND id=?",(actor,int(key))).rowcount
+            return "已删除。之前对话中提到的内容仍可能保留，请新建对话。" if ok else "没有这条记忆，或它由对方添加。"
+        if text in ("共同记忆","查看共同记忆","我们的记忆"):
+            lines=[f"#{n['id']} · {'我' if n['mine'] else '对方'}：{n['body']}" for n in self.notes(actor)]
+            return ("置顶记忆（普通聊天另行自动参考）\n"+"\n".join(lines)) if lines else "暂无置顶记忆。普通聊天已自动共享，直接提问即可。"
+
+        if text.startswith("查看原文 "):
+            key=text.split()[-1]
+            if not re.fullmatch("[0-9]{1,15}",key):return "例如「查看原文 3」。"
+            with self.db() as d:
+                row=d.execute("SELECT body FROM messages WHERE actor=? AND id=? AND kind='chat'",(actor,int(key))).fetchone()
+            return row[0] if row else "没有找到你的这条原文。"
+        page=1
+        match=re.fullmatch(r"(查记忆.*?)\s+第(\d{1,6})页",text)
+        if match:
+            text=match[1];page=max(1,int(match[2]))
         spec=recall_query.parse(text,(self.name(DESKTOP),*(d['label'] for d in self.devices())))
         if spec is None:return None
-        if spec.help:return '试试问「他昨天和你说了什么？」或「查记忆 电脑用户 上周 电影」。'
+        if spec.help:return '试试问「我昨天和你说了什么？」或「查记忆 我 上周 电影」。'
         try:
             selected=self.target(spec.actor,actor)
+            if selected is not None and selected!=actor:
+                if not text.startswith(("查记忆","查聊天记录","查记录","查看记忆")):
+                    return None
+                return "原文列表只显示本人记录。可以直接问我对方聊过的内容。"
+            selected=actor
             lo,hi=recall_query.dates(spec.date,datetime.now(CHINA))
             if len(spec.term)>120:return '请把检索关键词缩短到 120 字以内。'
-            hits=self.query(selected,lo,hi,spec.term,8,role=spec.role)
+            hits=self.query(selected,lo,hi,spec.term,9,role=spec.role,offset=(page-1)*8)
         except ValueError as ex:
             return str(ex) if str(ex).startswith(('有多','没找到','日期格式')) else '日期不对，请换一个有效日期。'
         if not hits:return '共享记录里没有找到符合条件的原话。试试换个日期或关键词。'
-        lines=['找到 '+str(len(hits))+' 条原话（北京时间，由新到旧）：']
+        lines=[f'我的记录 · 第{page}页（北京时间） · 查看原文 编号']
+        if len(hits)>8:lines.append(f'下一页：{text} 第{page+1}页')
+        hits=hits[:8]
         for r in hits:
             time=datetime.fromisoformat(r['ts']).astimezone(CHINA).strftime('%m-%d %H:%M')
             quote=r['body']
             if len(quote)>360:quote=quote[:360]+'…（节选）'
             label=r['label'] if spec.role=='user' else '栖语回复给'+r['label']
-            lines.append(f"【{label} · {time}】「{quote}」")
+            lines.append(f"#{r['id']}【{label} · {time}】「{quote}」")
         return '\n\n'.join(lines)

@@ -73,7 +73,8 @@ final class Wire {
         }
         if(cancelled){c.disconnect();throw new InterruptedIOException();}
         c.setInstanceFollowRedirects(false);c.setUseCaches(false);
-        c.setConnectTimeout(5500);c.setReadTimeout("/api/chat".equals(route)?125000:12000);
+        c.setConnectTimeout(5500);c.setReadTimeout("/api/chat".equals(route)?205000:12000);
+        if(secure!=null)c.setRequestProperty("X-Qiyu-Memory","auto");
         c.setRequestProperty("Accept","application/json, application/x-ndjson");
         if(validToken(cookie))c.setRequestProperty("Cookie",cookie);
         if(body!=null){
@@ -96,7 +97,7 @@ final class Wire {
         ByteArrayOutputStream b=new ByteArrayOutputStream();
         byte[] buf=new byte[4096];
         int n; while((n=in.read(buf))!=-1){
-            if(b.size()+n>64000)throw new IOException("电脑返回的数据太长。");
+            if(b.size()+n>2000000)throw new IOException("电脑返回的数据太长。");
             b.write(buf,0,n);
         }
         return new String(b.toByteArray(),StandardCharsets.UTF_8);
@@ -135,6 +136,14 @@ final class Wire {
     }
     JSONObject status(String cookie)throws Exception{
         try(InputStream in=open("/api/status",cookie,null).getInputStream()){
+            JSONObject result=new JSONObject(readLimited(in));
+            if(secure!=null && result.optInt("protocol")!=1301)
+                throw new IOException("请先开启电脑端栖语 V13 自动共享版。");
+            return result;
+        }finally{close();}
+    }
+    JSONObject history(String cookie,boolean clear)throws Exception{
+        try(InputStream in=open("/api/history",cookie,clear?new JSONObject().put("confirm","clear-own"):null).getInputStream()){
             return new JSONObject(readLimited(in));
         }finally{close();}
     }
@@ -147,9 +156,9 @@ final class Wire {
     void logout(String cookie)throws Exception {
         try(InputStream in=open("/api/logout",cookie,new JSONObject()).getInputStream()){readLimited(in);}finally{close();}
     }
-    void chat(String cookie,String mode,JSONArray history,Listener listener)throws Exception{
+    void chat(String cookie,String mode,JSONArray history,String turn,Listener listener)throws Exception{
         StringBuilder line=new StringBuilder();
-        try(Reader in=new InputStreamReader(open("/api/chat",cookie,new JSONObject().put("mode",mode).put("messages",history).put("turn_id",UUID.randomUUID().toString())).getInputStream(),StandardCharsets.UTF_8)){
+        try(Reader in=new InputStreamReader(open("/api/chat",cookie,new JSONObject().put("mode",mode).put("messages",history).put("turn_id",turn)).getInputStream(),StandardCharsets.UTF_8)){
             char[] buf=new char[2048];
             int len;
             while(!cancelled&&(len=in.read(buf))!=-1){
@@ -163,7 +172,7 @@ final class Wire {
                         if(!t.isEmpty())listener.delta(t);
                         if(j.optBoolean("done"))return;
                     } else {
-                        if(line.length()>=32768)throw new IOException("电脑回复格式异常。");
+                        if(line.length()>=160000)throw new IOException("电脑回复格式异常。");
                         line.append(ch);
                     }
                 }

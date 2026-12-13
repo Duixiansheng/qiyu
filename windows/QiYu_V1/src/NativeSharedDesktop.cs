@@ -53,7 +53,7 @@ sealed class ChatForm : Form {
         proof=test;
         folder=AppDomain.CurrentDomain.BaseDirectory;
         project=Path.Combine(folder,"QiYu_V1");
-        Text="栖语 · 共享空间";
+        Text="栖语 V13 · 双人空间";
         StartPosition=FormStartPosition.CenterScreen;
         ClientSize=new Size(1070,725); MinimumSize=new Size(810,610);
         AutoScaleMode=AutoScaleMode.Dpi;
@@ -71,7 +71,7 @@ sealed class ChatForm : Form {
         hd.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,75));hd.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,25));
         hd.RowStyles.Add(new RowStyle(SizeType.Absolute,40));hd.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         var brand=Label("栖语",23,true,Ink);hd.Controls.Add(brand,0,0);
-        hd.Controls.Add(Label("共享空间  /  本机：电脑用户",10,false,Sub),0,1);
+        hd.Controls.Add(Label("单独聊天  /  电脑用户",10,false,Sub),0,1);
         status.Dock=DockStyle.Fill;status.TextAlign=ContentAlignment.MiddleRight;status.Text="正在启动…";status.ForeColor=Sub;
         hd.Controls.Add(status,1,0);hd.SetRowSpan(status,2);
         root.Controls.Add(hd,0,0);root.SetColumnSpan(hd,2);
@@ -81,10 +81,23 @@ sealed class ChatForm : Form {
         root.Controls.Add(panel,0,1);
         SideLabel(panel,"工作区",11,true,32);
         reset=Button("新对话",false,200);reset.Click+=(s,e)=>Reset();panel.Controls.Add(reset);
+        var mine=Button("我的称呼和角色",false,200);mine.Click+=async(s,e)=>await MyProfile();panel.Controls.Add(mine);
+        var notes=Button("双人记忆",false,200);
+        var menu=new ContextMenuStrip();
+        foreach(string cmd in new[]{"查看共同记忆","共同记住 ","忘掉共同记忆 ","查记忆 我 最近 "}){
+            string draft=cmd;
+            menu.Items.Add(cmd,null,(s,e)=>{
+                if(input.TextLength>0||busy){Footer("请先处理当前输入。",true);return;}
+                input.Text=draft;input.SelectionStart=draft.Length;input.Focus();
+            });
+        }
+        menu.Items.Add("恢复我的最近 10 轮",null,async(s,e)=>await OwnHistory(false));
+        menu.Items.Add("清空我的聊天记录",null,async(s,e)=>await OwnHistory(true));
+        notes.Click+=(s,e)=>menu.Show(notes,0,notes.Height);panel.Controls.Add(notes);
         var cfg=Button("模型设置",false,200);cfg.Click+=(s,e)=>OpenSettings();panel.Controls.Add(cfg);
         SideLabel(panel,"手机和平板",11,true,42);
         phone.Width=200;phone.Height=103;phone.Padding=new Padding(10,7,8,5);phone.BackColor=Soft;phone.ForeColor=Green;
-        phone.Text="未开启手机连接。\r\n电脑聊天仍进入共享记录。";phone.AutoEllipsis=true;
+        phone.Text="未开启手机连接。\r\n电脑与手机分开聊天。";phone.AutoEllipsis=true;
         panel.Controls.Add(phone);
         link=Button("开启平板连接",true,200);link.Click+=async(s,e)=>await Command(lan?"lan-stop":"lan-start",null);panel.Controls.Add(link);
         scan=Button("添加手机",false,200);scan.Visible=false;scan.Click+=async(s,e)=>await ShowPairQr();panel.Controls.Add(scan);
@@ -94,7 +107,7 @@ sealed class ChatForm : Form {
                 MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes)await Command("approve",id);
         };panel.Controls.Add(approve);
         deny=Button("拒绝申请",false,200);deny.Visible=false;deny.Click+=async(s,e)=>await Command("deny",pending);panel.Controls.Add(deny);
-        forget=Button("管理已配对设备",false,200);forget.Visible=false;forget.Click+=async(s,e)=>{
+        forget=Button("管理设备 / 换绑",false,200);forget.Visible=false;forget.Click+=async(s,e)=>{
             await ManageDevices();
         };panel.Controls.Add(forget);
         var retry=Button("检查模型连接",false,200);retry.Click+=async(s,e)=>await Command("engine",null);panel.Controls.Add(retry);
@@ -111,7 +124,7 @@ sealed class ChatForm : Form {
         chat.Font=new Font(Font.FontFamily,11);chatNormal=chat.Font;chatBold=new Font(chatNormal,FontStyle.Bold);chat.DetectUrls=false;chat.AccessibleName="当前对话";
         chat.Padding=new Padding(5);main.Controls.Add(chat,0,1);
         bar.Dock=DockStyle.Fill;bar.AutoEllipsis=true;bar.TextAlign=ContentAlignment.MiddleLeft;bar.ForeColor=Sub;
-        bar.Text="Enter 发送 · Shift + Enter 换行 · 本窗口聊天会写入共享记录";main.Controls.Add(bar,0,2);
+        bar.Text="Enter 发送 · Shift + Enter 换行 · 普通聊天自动共享记忆";main.Controls.Add(bar,0,2);
         var compose=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1};
         compose.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));compose.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,102));
         input.Dock=DockStyle.Fill;input.Multiline=true;input.AcceptsReturn=true;input.ScrollBars=ScrollBars.Vertical;
@@ -149,11 +162,12 @@ sealed class ChatForm : Form {
         chat.SelectionFont=bold?chatBold:chatNormal;
         chat.SelectedText=message;chat.SelectionStart=chat.TextLength;chat.ScrollToCaret();
     }
+    string retryText="", retryTurn="";
     void Reset(){
         if(busy){Footer("请先停止这条回复，再开启新对话。",true);return;}
-        transcript.Clear();chat.Clear();input.Clear();
+        retryText="";transcript.Clear();chat.Clear();input.Clear();
         Line("今天想聊什么？\r\n",Green,true);
-        Line("可以直接聊、改一段文字，或者让我讲懂一个概念。\r\n",Sub,false);
+        Line("普通聊天自动共享记忆，对方可以通过回答了解你的发言。窗口和设定各自独立。\r\n",Sub,false);
         input.Focus();
     }
     string ReadLabel(){
@@ -204,12 +218,51 @@ sealed class ChatForm : Form {
                 if(f.ShowDialog(this)!=DialogResult.OK||list.SelectedIndex<0)return;
                 var chosenRow=devices[list.SelectedIndex];string id=Str(chosenRow,"id"),name=Str(chosenRow,"label");
                 if(choice==2){await ShowInvite(name,id);return;}
-                if(choice==1&&MessageBox.Show(this,"撤销「"+name+"」的访问？它以前的发言仍留在共享记录。","撤销访问",MessageBoxButtons.YesNo)==DialogResult.Yes)
+                if(choice==1&&MessageBox.Show(this,"撤销「"+name+"」的访问？本地数据会保留。","撤销访问",MessageBoxButtons.YesNo)==DialogResult.Yes)
                     Apply(await Task.Run(()=>Query("/desktop/revoke",new Dictionary<string,object>{{"device_id",id}})));
             }
         }catch(Exception e){if(!closing)Footer(e.Message,true);}
     }
 
+    async Task OwnHistory(bool clear){
+        if(busy||input.TextLength>0){Footer("请先处理当前消息。",true);return;}
+        if(clear&&MessageBox.Show(this,"永久清空本人的聊天记录？本人的发言将退出自动记忆，置顶内容和对方已有的记录会保留。","清空记录",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;
+        busy=true;UpdateButtons();
+        try{
+            var data=await Task.Run(()=>Query("/api/history",clear?new Dictionary<string,object>{{"confirm","clear-own"}}:null));
+            transcript.Clear();chat.Clear();retryText="";
+            if(!clear)foreach(object item in (System.Collections.IEnumerable)data["messages"]){
+                var m=(Dictionary<string,object>)item;
+                transcript.Add(m);
+                Line(Str(m,"role")=="user"?"\n你\n":"\n栖语\n",Green,true);Line(Str(m,"content")+"\n",Ink,false);
+            }
+            Footer(clear?"已清空本人的聊天记录。":"已恢复最近 "+transcript.Count/2+" 轮。",false);
+        }catch(Exception ex){Footer(ex.Message,true);}
+        finally{busy=false;UpdateButtons();}
+    }
+    async Task MyProfile(){
+        try{
+            var data=await Task.Run(()=>Query("/api/profile",null));
+            using(var f=new Form{Text="我的设定 · 仅电脑端",ClientSize=new Size(420,338),StartPosition=FormStartPosition.CenterParent,Font=Font}){
+                var nick=new TextBox{Top=38,Left=18,Width=380,MaxLength=24,Text=Str(data,"nickname")};
+                var role=new TextBox{Top=104,Left=18,Width=380,Height=130,Multiline=true,ScrollBars=ScrollBars.Vertical,MaxLength=1400,Text=Str(data,"persona")};
+                var temp=new TextBox{Top=249,Left=237,Width=100,Text=Str(data,"temperature")};
+                f.Controls.AddRange(new Control[]{new Label{Text="希望栖语怎么称呼你？",Top=10,Left=18,Width=360},nick,
+                    new Label{Text="角色、语气和回答偏好",Top=75,Left=18,Width=360},role,
+                    new Label{Text="温度 0–1.5（可留空）",Left=18,Top=250,Width=215},temp,
+                    new Button{Text="保存",DialogResult=DialogResult.OK,Left=298,Top=289,Width=100,Height=34}});
+                if(f.ShowDialog(this)!=DialogResult.OK)return;
+                double value;
+                data["temperature"]=null;
+                if(temp.Text.Trim().Length>0){
+                    if(!double.TryParse(temp.Text,out value)||!(value>=0&&value<=1.5))throw new Exception("温度请填 0 到 1.5。");
+                    data["temperature"]=value;
+                }
+                data["nickname"]=nick.Text;data["persona"]=role.Text;
+                await Task.Run(()=>Query("/api/profile",data));Footer("电脑端设定已保存。",false);
+            }
+        }catch(Exception ex){Footer(ex.Message,true);}
+    }
     void OpenSettings(){
         try{
             string f=Path.Combine(folder,"栖语模型配置.exe");
@@ -223,7 +276,7 @@ sealed class ChatForm : Form {
     static Dictionary<string,object> Obj(string s){return Json().Deserialize<Dictionary<string,object>>(s);}
     HttpWebRequest Req(string path, bool post) {
         var u=new Uri(baseUrl+path);var r=(HttpWebRequest)WebRequest.Create(u);
-        r.Proxy=null;r.AllowAutoRedirect=false;r.Timeout=65000;r.ReadWriteTimeout=130000;
+        r.Proxy=null;r.AllowAutoRedirect=false;r.Timeout=205000;r.ReadWriteTimeout=205000;
         r.Headers.Set("X-Qiyu-Desktop",token);
         r.CookieContainer=new CookieContainer();r.CookieContainer.Add(u,new Cookie("qiyu",token,"/"));
         if(post){r.Method="POST";r.ContentType="application/json; charset=utf-8";}
@@ -300,12 +353,12 @@ sealed class ChatForm : Form {
         status.Text=ready?"模型已就绪":"模型未连接";status.ForeColor=ready?Green:Warn;
         pending=Str(d,"ticket");peer=Str(d,"pending");
         string name=Str(d,"device"), address=Str(d,"address");
-        if(!lan)phone.Text="未开启手机连接。\r\n电脑聊天仍进入共享记录。";
+        if(!lan)phone.Text="未开启手机连接。\r\n电脑与手机分开聊天。";
         else if(peer.Length>0)phone.Text=(Bool(d,"approved")?"等待设备完成：":"待确认：")+peer+"\r\n"+address;
         else if(name.Length>0)phone.Text="已信任："+name+"\r\n"+address;
         else phone.Text=(Bool(d,"discover")?"等待平板查找":"自动发现不可用，可按地址连接")+"\r\n"+address;
         approve.Visible=lan&&pending.Length>0&&!Bool(d,"approved");
-        deny.Visible=approve.Visible;forget.Visible=lan&&name.Length>0&&!approve.Visible;scan.Visible=lan;
+        deny.Visible=approve.Visible;forget.Visible=lan&&Bool(d,"has_identity")&&!approve.Visible;scan.Visible=lan&&!Bool(d,"has_identity");
         link.Text=lan?"关闭平板连接":"开启平板连接";
         UpdateButtons();
     }
@@ -322,7 +375,7 @@ sealed class ChatForm : Form {
         try{
             var data=new Dictionary<string,object>();if(id!=null)data["ticket"]=id;
             var d=await Task.Run(()=>Query("/desktop/"+op,data));
-            if(!closing){Apply(d);Footer("Enter 发送 · Shift + Enter 换行 · 本窗口聊天会写入共享记录",false);if(!timer.Enabled)timer.Start();}
+            if(!closing){Apply(d);Footer("Enter 发送 · Shift + Enter 换行 · 普通聊天自动共享记忆",false);if(!timer.Enabled)timer.Start();}
         }catch(Exception e){if(!closing){Footer(e.Message,true);}}
         finally{if(!closing)UpdateButtons();}
     }
@@ -332,9 +385,14 @@ sealed class ChatForm : Form {
         if(!ready||busy||text.Length==0||closing)return false;
         int size=text.Length;
         foreach(var m in transcript)size+=Str(m,"content").Length;
-        if(size>7500||transcript.Count>=20){Footer("对话太长，请先开一个新对话。",true);return false;}
-        var next=new List<Dictionary<string,object>>(transcript);next.Add(Msg("user",text));
-        var payload=new Dictionary<string,object>{{"mode",modes[mode.SelectedIndex]},{"messages",next},{"turn_id",Guid.NewGuid().ToString("N")}};
+        var next=new List<Dictionary<string,object>>(transcript);
+        while(next.Count>=2 && (size>32000||next.Count>=20)){
+            size-=Str(next[0],"content").Length+Str(next[1],"content").Length;
+            next.RemoveRange(0,2);
+        }
+        next.Add(Msg("user",text));
+        if(retryText!=text){retryText=text;retryTurn=Guid.NewGuid().ToString("N");}
+        var payload=new Dictionary<string,object>{{"mode",modes[mode.SelectedIndex]},{"messages",next},{"turn_id",retryTurn}};
         string preserved=chat.Rtf;
         busy=true;input.Clear();AddTurn(text);Footer("正在回复…",false);UpdateButtons();
         try{
@@ -368,8 +426,9 @@ sealed class ChatForm : Form {
             string answer=result.Item1;
             int shown=result.Item2();active=null;
             Line(answer.Substring(shown)+"\n",Ink,false);transcript.Add(Msg("user",text));
-            transcript.Add(Msg("assistant",answer.Substring(0,Math.Min(2500,answer.Length))));
-            Footer("Enter 发送 · Shift + Enter 换行 · 本窗口聊天会写入共享记录",false);return true;
+            retryText="";
+            transcript.Add(Msg("assistant",answer));
+            Footer("Enter 发送 · Shift + Enter 换行 · 普通聊天自动共享记忆",false);return true;
         }catch(Exception e){
             if(closing)return false;
             active=null;RestoreChat(preserved);

@@ -185,12 +185,12 @@ public final class MainActivity extends Activity {
         if(!host.isEmpty()&&Wire.validToken(cookie)){gap(c,8);c.addView(button("返回已连接的聊天",false,()->{showChat();manualCheck();}),lp(-1,-2));}
         gap(c,12);c.addView(text("消息在电脑上处理；聊天默认不留历史。",13,SOFT,false));
     }
-    private void say(String msg,boolean error){if(status!=null){status.setText(msg);status.setTextColor(error?RED:SOFT); status.setVisibility(chatVisible&&ready&&!error&&(msg.equals("模型已就绪")||msg.equals("电脑正在生成回复…"))?View.GONE:View.VISIBLE);}
+    private void say(String msg,boolean error){if(status!=null){status.setText(msg);status.setTextColor(error?RED:SOFT); status.setVisibility(chatVisible&&ready&&!error&&(msg.equals("模型已就绪")||msg.equals("正在等待或生成回复…"))?View.GONE:View.VISIBLE);}
         if(findButton!=null&&!chatVisible)findButton.setText(searching?"取消查找":"查找电脑");
     }
     private void keyboardOff(){View v=getCurrentFocus(); if(v!=null)((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(v.getWindowToken(),0);}
     private void remember(){ prefs.edit().putString("host",host).putString("session",cookie).putBoolean("autoTrusted",autoTrusted).apply(); }
-    private void forget(){fingerprint="";actorName="";prefs.edit().remove("shared_fp").remove("shared_token").apply();cookie="";autoTrusted=false;history.clear();prefs.edit().remove("session").remove("autoTrusted").apply();}
+    private void forget(){fingerprint="";actorName="";prefs.edit().remove("shared_fp").remove("shared_token").apply();cookie="";autoTrusted=false;history.clear();retryText="";prefs.edit().remove("session").remove("autoTrusted").apply();}
     private boolean validView(int n){return !dead&&serial==n;}
     private String err(Exception e){
         if(e instanceof Wire.HttpFailure||e instanceof Wire.StreamFailure||e instanceof IllegalArgumentException)return e.getMessage();
@@ -206,7 +206,7 @@ public final class MainActivity extends Activity {
             PairCode code=PairCode.parse(data.getStringExtra(ScanActivity.RESULT));
             if(!code.fingerprint.isEmpty()){
                 new android.app.AlertDialog.Builder(this).setTitle("加入栖语共享空间")
-                    .setMessage("加入后，在这里发给栖语的消息会保存在那台电脑，其他已配对成员也能查询。以后不用逐条确认。")
+                    .setMessage("普通聊天会自动成为双方的记忆，对方可通过栖语的回答了解你说过的话。对话窗口和个人设定各自独立。记录保存在电脑，电脑管理员可读取。")
                     .setNegativeButton("取消",null).setPositiveButton("加入",(dlg,which)->joinShared(code)).show();
             } else if(fingerprint.isEmpty()){address.setText(code.host);pin.setText(code.pin);pair();}
             else say("当前已绑定共享空间。若要返回旧版连接，请先解除配对。",true);
@@ -231,7 +231,7 @@ public final class MainActivity extends Activity {
                     actorName=state.optString("actor","");
                     prefs.edit().putString("host",host).putString("shared_fp",fingerprint).putString("shared_token",crypt)
                         .remove("session").remove("autoTrusted").apply();
-                    history.clear();showChat();ready=state.optBoolean("ready");showButtons(false);say(state.optString("message"),!ready);
+                    history.clear();retryText="";showChat();ready=state.optBoolean("ready");showButtons(false);say(state.optString("message"),!ready);
                 });
             }catch(Exception e){runOnUiThread(()->{
                 if(!validView(n))return;
@@ -297,7 +297,7 @@ public final class MainActivity extends Activity {
                     String token=w.pollLink(ticket);
                     if(token!=null){
                         runOnUiThread(()->{if(epoch!=autoEpoch||chatVisible||active!=null)return;
-                            searching=false;host=w.base;draftAddress=host;cookie=token;autoTrusted=true;history.clear();remember();showChat();check();});
+                            searching=false;host=w.base;draftAddress=host;cookie=token;autoTrusted=true;history.clear();retryText="";remember();showChat();check();});
                         return;
                     }
                 }
@@ -318,7 +318,7 @@ public final class MainActivity extends Activity {
                 boolean confirmed=false;
                 try{confirmed=LanFinder.direct(token,w.base)!=null;}catch(Exception ignored){}
                 final boolean freshV5=confirmed;
-                runOnUiThread(()->{if(!validView(n))return;active=null;host=w.base;cookie=token;autoTrusted=freshV5;draftAddress=host;history.clear();remember();showChat();check();});
+                runOnUiThread(()->{if(!validView(n))return;active=null;host=w.base;cookie=token;autoTrusted=freshV5;draftAddress=host;history.clear();retryText="";remember();showChat();check();});
             }catch(Exception e){runOnUiThread(()->{if(!validView(n))return;active=null;connect.setEnabled(true);say(err(e),true);});}
         },"qiyu-pair").start();
     }
@@ -361,17 +361,41 @@ public final class MainActivity extends Activity {
         menu.getMenu().add("扫描共享空间二维码").setOnMenuItemClickListener(i->{
             if(pendingBot!=null){Toast.makeText(this,"正在回复，请稍后扫码",Toast.LENGTH_SHORT).show();return true;}
             stopWire();draftAddress=host;showPair("");startActivityForResult(new Intent(this,ScanActivity.class),83);return true;});
-        if(!fingerprint.isEmpty())menu.getMenu().add("查共享记忆").setOnMenuItemClickListener(i->{openRecall();return true;});
+        if(!fingerprint.isEmpty())menu.getMenu().add("双人记忆与我的记录").setOnMenuItemClickListener(i->{openRecall();return true;});
+        if(!fingerprint.isEmpty()){
+            menu.getMenu().add("恢复我的最近 10 轮").setOnMenuItemClickListener(i->{ownHistory(false);return true;});
+            menu.getMenu().add("清空我的聊天记录").setOnMenuItemClickListener(i->{
+                new android.app.AlertDialog.Builder(this).setTitle("永久删除我的聊天记录？")
+                    .setMessage("你的发言将退出自动记忆。置顶内容和对方已有的记录仍会保留。").setNegativeButton("取消",null)
+                    .setPositiveButton("确认清空",(d,k)->ownHistory(true)).show();return true;});
+        }
         if(!fingerprint.isEmpty())menu.getMenu().add("模型设定").setOnMenuItemClickListener(i->{openProfile();return true;});
         menu.getMenu().add("连接设置").setOnMenuItemClickListener(i->{settings();return true;});
         menu.show();
     }
+    private void ownHistory(boolean clear){
+        if(active!=null||input.length()>0){say("请先处理当前消息。",true);return;}
+        final String saved=cookie,url=host,fp=fingerprint;
+        final int epoch=serial;
+        new Thread(()->{
+            try{
+                JSONObject result=new Wire(url,fp).history(saved,clear);
+                JSONArray rows=clear?new JSONArray():result.getJSONArray("messages");
+                ArrayList<JSONObject> list=new ArrayList<>();
+                for(int i=0;i<rows.length();i++)list.add(rows.getJSONObject(i));
+                runOnUiThread(()->{
+                    if(!validView(epoch)||!cookie.equals(saved)||input.length()>0)return;
+                    history.clear();retryText="";history.addAll(list);showChat();check();
+                });
+            }catch(Exception e){runOnUiThread(()->{if(!dead&&cookie.equals(saved))say(err(e),true);});}
+        },"qiyu-history").start();
+    }
     private void openRecall(){
-        final String[] questions={"对方昨天和你聊了什么？","我最近和你聊了什么？","我们上周聊过哪些话题？","你昨天怎么回复对方的？","输入自己的问题"};
-        new android.app.AlertDialog.Builder(this).setTitle("查共享记忆").setItems(questions,(d,i)->{
+        final String[] questions={"查看共同记忆","共同记住 ","忘掉共同记忆 ","我最近和你聊了什么？","查我的原话"};
+        new android.app.AlertDialog.Builder(this).setTitle("双人记忆与我的记录").setItems(questions,(d,i)->{
             if(input==null)return;
             if(input.length()>0){Toast.makeText(this,"先发送或清空现有草稿，再填入记忆问题。",Toast.LENGTH_SHORT).show();return;}
-            input.setText(i<4?questions[i]:"查记忆 ");input.setSelection(input.length());input.requestFocus();
+            input.setText(i<4?questions[i]:"查记忆 我 ");input.setSelection(input.length());input.requestFocus();
             final EditText composer=input;
             composer.post(()->{if(composer==input&&composer.hasFocus())
                 ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(composer,InputMethodManager.SHOW_IMPLICIT);});
@@ -490,7 +514,7 @@ public final class MainActivity extends Activity {
             public void afterTextChanged(Editable s){}
         });
         root.addView(composer,lp(-1,-2));
-        TextView privacy=text(fingerprint.isEmpty()?"仅本次聊天 · 退出后不留历史":"共享空间 · 已配对成员可查聊天记录",11,SOFT,false);privacy.setGravity(Gravity.CENTER);
+        TextView privacy=text(fingerprint.isEmpty()?"仅本次聊天 · 退出后不留历史":"独立对话 · 普通聊天自动共享记忆",11,SOFT,false);privacy.setGravity(Gravity.CENTER);
         privacy.setPadding(0,dp(6),0,0);root.addView(privacy,lp(-1,-2));root.requestFocus();
         showButtons(false);scrollEnd();
     }
@@ -574,7 +598,7 @@ public final class MainActivity extends Activity {
         if(w!=null)new Thread(w::cancel,"qiyu-stop").start();
     }
     private void resetChat(){
-        stopWire();history.clear();pendingUser=pendingBot=null;keyboardOff();showChat();check();
+        stopWire();history.clear();retryText="";pendingUser=pendingBot=null;keyboardOff();showChat();check();
     }
     private void settings(){
         if(pendingBot!=null)stopChat();else stopWire();
@@ -622,7 +646,7 @@ public final class MainActivity extends Activity {
         },"qiyu-status").start();
     }
     private TextView pendingUser,pendingBot;
-    private String currentPrompt="";
+    private String currentPrompt="",retryText="",retryTurn="";
     private void stopChat(){
         stopWire();
         if(pendingUser!=null)bubbles.removeView((View)pendingUser.getParent());
@@ -637,18 +661,24 @@ public final class MainActivity extends Activity {
         final String v=input.getText().toString().trim();
         if(v.isEmpty())return;
         int chars=v.length();for(JSONObject m:history)chars+=m.optString("content").length();
-        if(history.size()>=20||chars>7500){say("这次对话太长了，请点「新对话」。",true);return;}
+        int first=0;
+        while(first+1<history.size() && (history.size()-first>=20 || chars>(fingerprint.isEmpty()?7500:32000))){
+            chars-=history.get(first++).optString("content").length();
+            chars-=history.get(first++).optString("content").length();
+        }
+        if(!v.equals(retryText)){retryText=v;retryTurn=java.util.UUID.randomUUID().toString();}
+        final String turn=retryTurn;
         final JSONObject prompt=new JSONObject();
         try{prompt.put("role","user").put("content",v);}catch(JSONException e){return;}
-        final JSONArray msgs=new JSONArray();for(JSONObject m:history)msgs.put(m);msgs.put(prompt);
+        final JSONArray msgs=new JSONArray();for(int i=first;i<history.size();i++)msgs.put(history.get(i));msgs.put(prompt);
         final String chosen=mode,c=cookie;final Wire w=currentWire();final int n=++serial;active=w;
         View intro=bubbles.findViewWithTag("welcome");if(intro!=null)bubbles.removeView(intro);
         currentPrompt=v;followBottom=true;keyboardOff();input.setText(""); pendingUser=bubble("user",v); pendingBot=bubble("assistant","正在想…");
-        final TextView bot=pendingBot;showButtons(true);say("电脑正在生成回复…",false);scrollEnd();
+        final TextView bot=pendingBot;showButtons(true);say("正在等待或生成回复…",false);scrollEnd();
         new Thread(()->{
             StringBuilder reply=new StringBuilder();long[] last={0};
             try{
-                w.chat(c,chosen,msgs,part->{
+                w.chat(c,chosen,msgs,turn,part->{
                     reply.append(part);
                     if(reply.length()>24000)throw new IOException("回复太长。");
                     long now=android.os.SystemClock.elapsedRealtime();
@@ -660,8 +690,8 @@ public final class MainActivity extends Activity {
                 final String answer=reply.toString().trim();if(answer.isEmpty())throw new IOException("无回复。");
                 runOnUiThread(()->{
                     if(!validView(n))return;
-                    bot.setText(answer);answerActions(bot);history.add(prompt);
-                    try{history.add(new JSONObject().put("role","assistant").put("content",answer.substring(0,Math.min(answer.length(),2500))));}catch(JSONException ignored){}
+                    bot.setText(answer);answerActions(bot);retryText="";history.add(prompt);
+                    try{history.add(new JSONObject().put("role","assistant").put("content",!fingerprint.isEmpty()?answer:answer.substring(0,Math.min(answer.length(),2500))));}catch(JSONException ignored){}
                     active=null;pendingUser=pendingBot=null;showButtons(false);say("模型已就绪",false);scrollEnd();
                 });
             }catch(Exception e){runOnUiThread(()->{
