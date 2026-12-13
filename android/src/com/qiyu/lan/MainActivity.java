@@ -91,7 +91,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onDestroy(){
         ui.removeCallbacks(recheck);
-        dead=true;serial++; Wire w=active; active=null;
+        ui.removeCallbacks(rediscover);dead=true;serial++; Wire w=active; active=null;
         if(w!=null)new Thread(w::cancel).start();
         super.onDestroy();
     }
@@ -154,8 +154,12 @@ public final class MainActivity extends Activity {
         root.addView(r,lp(-1,-2));gap(root,12);
     }
     private boolean scanning;
+    private final Runnable rediscover=()->{
+        if(foreground&&!dead&&!chatVisible&&!searching&&!scanning&&active==null)findSpace();
+    };
     private LinearLayout offlineBar;
     private void scanShared(){
+        if(active!=null&&!chatVisible){say("正在配对，请稍候。",false);return;}
         if(pendingBot!=null){say("请等当前回复结束再扫码。",true);return;}
         if(chatVisible && input!=null && input.length()>0){say("请先处理输入框里的草稿。",true);return;}
         ui.removeCallbacks(recheck);cancelAuto();stopWire();scanning=true;
@@ -177,22 +181,29 @@ public final class MainActivity extends Activity {
                     if(endpoint!=null)host=endpoint;
                     showChat();manualCheck();return;
                 }
-                say(endpoint==null?"还没找到电脑。请打开共享版，确认已开启平板连接。也可直接扫码。":
-                        "已发现共享版 · "+endpoint.replace("http://","")+"  请扫码确认身份",false);
+                if(endpoint==null){
+                    say("还没发现电脑，正在自动重试。请打开电脑共享版，确认两端连着同一网络。",false);
+                    if(foreground)ui.postDelayed(rediscover,5000);
+                }else{
+                    say("已找到电脑  ·  "+endpoint.replace("http://","")+"\n还未配对。请点上方「扫码连接」确认身份。",false);
+                }
             });
         },"qiyu-find-space").start();
     }
     private void showPair(String msg){
         ui.removeCallbacks(recheck);retries=0;chatVisible=false;ready=false;base();header(false);
         ScrollView outer=new ScrollView(this);root.addView(outer,lp(-1,-1));
-        LinearLayout c=col();outer.addView(c,new ScrollView.LayoutParams(-1,-2));
+        LinearLayout c=col();
+        int width=Math.min(dp(600),getResources().getDisplayMetrics().widthPixels-dp(44));
+        outer.addView(c,new android.widget.FrameLayout.LayoutParams(width,-2,Gravity.CENTER_HORIZONTAL));
         gap(c,12);
         LinearLayout card=col();card.setPadding(dp(18),dp(17),dp(18),dp(17));
         card.setBackground(box(WHITE,22,LINE));c.addView(card,lp(-1,-2));
-        card.addView(text("首次连接  /  扫码后自动重连",14,GREEN,true));gap(card,7);
-        card.addView(text("连接你的电脑",27,INK,true));gap(card,8);
-        card.addView(text("①  电脑打开「栖语共享版.exe」\n②  左侧点「显示配对二维码」，输入设备名\n③  点下方绿色按钮，用本机摄像头扫电脑屏幕",15,SOFT,false));
-        gap(card,15);
+        card.addView(text("连接电脑",25,INK,true));gap(card,6);
+        card.addView(text("首次或换绑需扫码一次，以后打开栖语会自动重连。",15,SOFT,false));gap(card,13);
+        Button camera=button("扫码连接  ·  打开相机",true,this::scanShared);
+        camera.setTextSize(18);camera.setMinimumHeight(dp(56));
+        card.addView(camera,lp(-1,-2));gap(card,10);
         status=text(msg.isEmpty()?"连接同一 Wi-Fi 或电脑热点，首次使用需扫码。":msg,14,msg.isEmpty()?SOFT:RED,false);
         status.setPadding(dp(12),dp(9),dp(12),dp(9));status.setBackground(box(PALE,12,0));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -201,11 +212,13 @@ public final class MainActivity extends Activity {
             if(searching){cancelAuto();say("已取消查找。点「查找电脑」可以重试。",false);}
             else beginAuto(true);
         });
-        card.addView(button("打开相机 · 扫电脑上的二维码",true,this::scanShared),lp(-1,-2));
-        gap(card,9);
+        card.addView(text("电脑上的二维码在哪里？",17,INK,true));gap(card,8);
+        card.addView(text("打开「栖语共享版」，看左侧「手机与平板」。",15,INK,false));gap(card,9);
+        card.addView(text("已有设备档案",14,GREEN,true));
+        card.addView(text("点「重新扫码 / 换绑」，选自己的设备，点「生成换绑二维码」。原来的设定和记忆会保留。",15,SOFT,false));gap(card,9);
+        card.addView(text("第一次添加设备",14,GREEN,true));
+        card.addView(text("点「显示配对二维码」，输入设备名。用上方相机扫电脑屏幕，在平板点「加入」。",15,SOFT,false));gap(card,12);
         card.addView(button("重新查找电脑",false,this::findSpace),lp(-1,-2));
-        gap(card,12);
-        card.addView(text("电脑已有配对？点击「重新扫码 / 换绑」，选中自己的设备，再点「生成换绑二维码」。只有同一人换机时才换绑。",14,SOFT,false),lp(-1,-2));
         gap(c,14);
         LinearLayout backup=col();
         backup.setVisibility(View.GONE);
@@ -217,7 +230,7 @@ public final class MainActivity extends Activity {
         pin=field("旧版配对码（可留空）",false,64);pin.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         backup.addView(pin,lp(-1,-2));gap(backup,8);
         connect=button("按地址连接",false,this::pair);backup.addView(connect,lp(-1,-2));gap(backup,12);
-        if(!host.isEmpty()&&Wire.validToken(cookie)){gap(c,8);c.addView(button("返回已连接的聊天",false,()->{showChat();manualCheck();}),lp(-1,-2));}
+        if(!fingerprint.isEmpty()&&!host.isEmpty()&&Wire.validToken(cookie)){gap(c,8);c.addView(button("返回已连接的聊天",false,()->{showChat();manualCheck();}),lp(-1,-2));}
         gap(c,12);c.addView(text("双人空间会在电脑保存聊天。双方的普通发言可供栖语回答时参考。",13,SOFT,false));
     }
     private void say(String msg,boolean error){if(status!=null){status.setText(msg);status.setTextColor(error?RED:SOFT); status.setVisibility(chatVisible&&ready&&!error&&(msg.equals("模型已就绪")||msg.equals("正在等待或生成回复…"))?View.GONE:View.VISIBLE);}
@@ -270,14 +283,14 @@ public final class MainActivity extends Activity {
                 }
                 final String pairedAddress=address,pairedCookie=received;
                 String crypt=SharedIdentity.encode(pairedCookie);
-                JSONObject state=new Wire(pairedAddress,code.fingerprint).status(pairedCookie);
+                // Persist the single-use exchange before any further network request.
+                if(!prefs.edit().putString("host",pairedAddress).putString("shared_fp",code.fingerprint)
+                    .putString("shared_token",crypt).remove("session").remove("autoTrusted").commit())
+                    throw new IllegalArgumentException("无法保存配对，请检查平板存储空间后重新扫码。");
                 runOnUiThread(()->{
                     if(!validView(n))return;
                     active=null;host=pairedAddress;cookie=pairedCookie;fingerprint=code.fingerprint;autoTrusted=false;
-                    testSpace=state.optBoolean("test_space");actorName=state.optString("actor","");
-                    prefs.edit().putString("host",host).putString("shared_fp",fingerprint).putString("shared_token",crypt)
-                        .remove("session").remove("autoTrusted").apply();
-                    history.clear();retryText="";showChat();ready=state.optBoolean("ready");showButtons(false);say(state.optString("message"),!ready);
+                    history.clear();retryText="";actorName="";showChat();manualCheck();
                 });
             }catch(Exception e){runOnUiThread(()->{
                 if(!validView(n))return;
@@ -286,7 +299,7 @@ public final class MainActivity extends Activity {
             });}
         },"qiyu-share-join").start();
     }
-    private void cancelAuto(){autoEpoch++;searching=false;}
+    private void cancelAuto(){ui.removeCallbacks(rediscover);autoEpoch++;searching=false;}
     private void beginAuto(boolean allowNew){
         if(searching||!foreground||active!=null||dead||!fingerprint.isEmpty())return;
         final String saved=allowNew?"":cookie;
@@ -740,7 +753,7 @@ public final class MainActivity extends Activity {
                 runOnUiThread(()->{if(!validView(n))return;active=null;ready=s.optBoolean("ready");testSpace=s.optBoolean("test_space");actorName=s.optString("actor","");if(!fingerprint.isEmpty()){host=endpoint;prefs.edit().putString("host",host).apply();if(modelLabel!=null)modelLabel.setText((testSpace?"测试平板 · ":"已配对 · ")+actorName);}showButtons(false);say(s.optString("message"),!ready);
                     if(ready)retries=0;else retryCheck();});
             }catch(Exception e){
-                runOnUiThread(()->{if(!validView(n))return;active=null;if(e instanceof Wire.HttpFailure&&((Wire.HttpFailure)e).code==401){showPair(err(e));}else{say(err(e),true);showButtons(false);retryCheck();}});
+                runOnUiThread(()->{if(!validView(n))return;active=null;if(e instanceof Wire.HttpFailure&&((Wire.HttpFailure)e).code==401){forget();showPair("电脑已取消授权。请在电脑选择原设备，生成换绑二维码。");}else{say(err(e),true);showButtons(false);retryCheck();}});
             }
         },"qiyu-status").start();
     }
@@ -805,7 +818,7 @@ public final class MainActivity extends Activity {
                 });
             }catch(Exception e){runOnUiThread(()->{
                 if(!validView(n))return;
-                if(e instanceof Wire.HttpFailure&&((Wire.HttpFailure)e).code==401){active=null;showPair(err(e));}
+                if(e instanceof Wire.HttpFailure&&((Wire.HttpFailure)e).code==401){active=null;forget();showPair("配对已失效，请在电脑生成换绑二维码。");}
                 else{
                     if(pendingUser!=null)bubbles.removeView((View)pendingUser.getParent());
                     if(pendingBot!=null)bubbles.removeView((View)pendingBot.getParent());
