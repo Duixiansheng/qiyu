@@ -76,12 +76,14 @@ public final class MainActivity extends Activity {
             catch(Exception e){cookie="";}
         }
         draftAddress=host;
-        if(host.isEmpty()||!Wire.validToken(cookie)) showPair("");
+        if(!fingerprint.isEmpty()&&Wire.validToken(cookie)&&host.isEmpty())showPair("正在恢复配对…");
+        else if(host.isEmpty()||!Wire.validToken(cookie)||fingerprint.isEmpty())showPair("");
         else {showChat();if(!autoTrusted)check();}
     }
     @Override protected void onResume(){
         super.onResume(); foreground=true;
-        if(chatVisible&&!ready&&active==null)manualCheck();
+        if(chatVisible&&active==null&&pendingBot==null)manualCheck();
+        else if(!chatVisible&&active==null&&!scanning)findSpace();
     }
     @Override protected void onPause(){
         foreground=false; cancelAuto();ui.removeCallbacks(recheck);
@@ -129,11 +131,11 @@ public final class MainActivity extends Activity {
         root.setOnApplyWindowInsetsListener((v,in)->{
             if(Build.VERSION.SDK_INT>=35){
                 Insets safe=in.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
-                int side=chatVisible?dp(Math.max(16,(getResources().getConfiguration().screenWidthDp-720)/2)):dp(16);
+                int side=dp(Math.max(16,(getResources().getConfiguration().screenWidthDp-(chatVisible?720:580))/2));
                 Insets ime=in.getInsets(WindowInsets.Type.ime());
                 v.setPadding(side+safe.left,dp(12)+safe.top,side+safe.right,dp(12)+Math.max(safe.bottom,ime.bottom));
             } else {
-                int side=chatVisible?dp(Math.max(16,(getResources().getConfiguration().screenWidthDp-720)/2)):dp(16);
+                int side=dp(Math.max(16,(getResources().getConfiguration().screenWidthDp-(chatVisible?720:580))/2));
                 v.setPadding(side+in.getSystemWindowInsetLeft(),dp(12)+in.getSystemWindowInsetTop(),
                     side+in.getSystemWindowInsetRight(),dp(12)+in.getSystemWindowInsetBottom());
             }
@@ -151,6 +153,35 @@ public final class MainActivity extends Activity {
         if(actions){gapButton(r,button("新对话",false,this::resetChat));gapButton(r,button("设置",false,this::settings));}
         root.addView(r,lp(-1,-2));gap(root,12);
     }
+    private boolean scanning;
+    private LinearLayout offlineBar;
+    private void scanShared(){
+        if(pendingBot!=null){say("请等当前回复结束再扫码。",true);return;}
+        if(chatVisible && input!=null && input.length()>0){say("请先处理输入框里的草稿。",true);return;}
+        ui.removeCallbacks(recheck);cancelAuto();stopWire();scanning=true;
+        if(chatVisible)showPair("");
+        startActivityForResult(new Intent(this,ScanActivity.class),83);
+    }
+    private void findSpace(){
+        if(active!=null||chatVisible||scanning)return;
+        cancelAuto();
+        final int ticket=++autoEpoch;
+        final String fp=fingerprint;
+        final boolean bound=!fp.isEmpty()&&Wire.validToken(cookie);
+        say(bound?"正在寻找已配对的电脑…":"正在附近查找栖语共享版…",false);
+        new Thread(()->{
+            String endpoint=SharedDiscovery.locate(bound?fp:"");
+            runOnUiThread(()->{
+                if(dead||ticket!=autoEpoch||chatVisible||active!=null||scanning)return;
+                if(bound && (endpoint!=null||!host.isEmpty())){
+                    if(endpoint!=null)host=endpoint;
+                    showChat();manualCheck();return;
+                }
+                say(endpoint==null?"还没找到电脑。请打开共享版，确认已开启平板连接。也可直接扫码。":
+                        "已发现共享版 · "+endpoint.replace("http://","")+"  请扫码确认身份",false);
+            });
+        },"qiyu-find-space").start();
+    }
     private void showPair(String msg){
         ui.removeCallbacks(recheck);retries=0;chatVisible=false;ready=false;base();header(false);
         ScrollView outer=new ScrollView(this);root.addView(outer,lp(-1,-1));
@@ -158,18 +189,23 @@ public final class MainActivity extends Activity {
         gap(c,12);
         LinearLayout card=col();card.setPadding(dp(18),dp(17),dp(18),dp(17));
         card.setBackground(box(WHITE,22,LINE));c.addView(card,lp(-1,-2));
-        card.addView(text("设备连接",14,GREEN,true));gap(card,7);
-        card.addView(text("加入双人空间",27,INK,true));gap(card,8);
-        card.addView(text("电脑打开「栖语共享版」，点「开启平板连接」→「添加手机」。两台设备连接同一 Wi-Fi，再扫描电脑上的二维码。",15,SOFT,false));
+        card.addView(text("首次连接  /  扫码后自动重连",14,GREEN,true));gap(card,7);
+        card.addView(text("连接你的电脑",27,INK,true));gap(card,8);
+        card.addView(text("①  电脑打开「栖语共享版.exe」\n②  左侧点「显示配对二维码」，输入设备名\n③  点下方绿色按钮，用本机摄像头扫电脑屏幕",15,SOFT,false));
         gap(card,15);
-        status=text(msg.isEmpty()?"已配对过？在电脑的「管理设备 / 换绑」中重新生成二维码。":msg,14,msg.isEmpty()?SOFT:RED,false);
+        status=text(msg.isEmpty()?"连接同一 Wi-Fi 或电脑热点，首次使用需扫码。":msg,14,msg.isEmpty()?SOFT:RED,false);
         status.setPadding(dp(12),dp(9),dp(12),dp(9));status.setBackground(box(PALE,12,0));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         card.addView(status,lp(-1,-2));gap(card,13);
         findButton=button("查找旧版电脑",false,()->{
             if(searching){cancelAuto();say("已取消查找。点「查找电脑」可以重试。",false);}
             else beginAuto(true);
-        });card.addView(button("扫描共享空间二维码",true,()->startActivityForResult(new Intent(this,ScanActivity.class),83)),lp(-1,-2));
+        });
+        card.addView(button("打开相机 · 扫电脑上的二维码",true,this::scanShared),lp(-1,-2));
+        gap(card,9);
+        card.addView(button("重新查找电脑",false,this::findSpace),lp(-1,-2));
+        gap(card,12);
+        card.addView(text("电脑已有配对？点击「重新扫码 / 换绑」，选中自己的设备，再点「生成换绑二维码」。只有同一人换机时才换绑。",14,SOFT,false),lp(-1,-2));
         gap(c,14);
         LinearLayout backup=col();
         backup.setVisibility(View.GONE);
@@ -200,6 +236,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(request==83)scanning=false;
         if(request!=83||result!=RESULT_OK||data==null||chatVisible||active!=null)return;
         try{
             PairCode code=PairCode.parse(data.getStringExtra(ScanActivity.RESULT));
@@ -221,12 +258,22 @@ public final class MainActivity extends Activity {
         new Thread(()->{
             try{
                 SharedIdentity.encode("readiness-check");
-                String received=w.login(code.pin);
-                String crypt=SharedIdentity.encode(received);
-                JSONObject state=new Wire(code.host,code.fingerprint).status(received);
+                String address=code.host;
+                String received;
+                try{received=w.login(code.pin);}
+                catch(java.io.IOException error){
+                    if(error instanceof Wire.HttpFailure)throw error;
+                    String changed=SharedDiscovery.locate(code.fingerprint);
+                    if(changed==null||changed.equals(address))throw error;
+                    address=changed;
+                    received=new Wire(address,code.fingerprint).login(code.pin);
+                }
+                final String pairedAddress=address,pairedCookie=received;
+                String crypt=SharedIdentity.encode(pairedCookie);
+                JSONObject state=new Wire(pairedAddress,code.fingerprint).status(pairedCookie);
                 runOnUiThread(()->{
                     if(!validView(n))return;
-                    active=null;host=code.host;cookie=received;fingerprint=code.fingerprint;autoTrusted=false;
+                    active=null;host=pairedAddress;cookie=pairedCookie;fingerprint=code.fingerprint;autoTrusted=false;
                     testSpace=state.optBoolean("test_space");actorName=state.optString("actor","");
                     prefs.edit().putString("host",host).putString("shared_fp",fingerprint).putString("shared_token",crypt)
                         .remove("session").remove("autoTrusted").apply();
@@ -359,7 +406,7 @@ public final class MainActivity extends Activity {
             manualCheck();return true;});
         menu.getMenu().add("扫描共享空间二维码").setOnMenuItemClickListener(i->{
             if(pendingBot!=null){Toast.makeText(this,"正在回复，请稍后扫码",Toast.LENGTH_SHORT).show();return true;}
-            stopWire();draftAddress=host;showPair("");startActivityForResult(new Intent(this,ScanActivity.class),83);return true;});
+            draftAddress=host;scanShared();return true;});
         if(!fingerprint.isEmpty())menu.getMenu().add("我的记忆 · 管理").setOnMenuItemClickListener(i->{memoryPage(0,null,"list","");return true;});
         if(!fingerprint.isEmpty())menu.getMenu().add("双人记忆与我的记录").setOnMenuItemClickListener(i->{openRecall();return true;});
         if(!fingerprint.isEmpty()){
@@ -518,7 +565,12 @@ public final class MainActivity extends Activity {
         title.setContentDescription("聊天方式");title.setOnClickListener(v->pickMode());title.setFocusable(true);
         top.addView(title,new LinearLayout.LayoutParams(0,-2,1f));
         top.addView(icon("new","新对话",false,this::requestNewChat),lp(46,46));
+        top.addView(button("扫码",false,this::scanShared),lp(-2,44));
         root.addView(top,lp(-1,54));
+        offlineBar=row();offlineBar.setGravity(Gravity.CENTER);
+        offlineBar.addView(button("立即重连",true,()->{stopWire();manualCheck();}));
+        gapButton(offlineBar,button("扫码配对",false,this::scanShared));
+        root.addView(offlineBar,lp(-1,-2));offlineBar.setVisibility(View.GONE);
         status=text("",12,SOFT,false);status.setGravity(Gravity.CENTER);status.setPadding(dp(8),dp(2),dp(8),dp(2));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         root.addView(status,lp(-1,-2));status.setVisibility(View.GONE);
@@ -633,6 +685,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams controls=lp(46,46);controls.topMargin=dp(6);wrap.addView(copy,controls);
     }
     private void showButtons(boolean generating){
+        if(offlineBar!=null)offlineBar.setVisibility(ready||generating?View.GONE:View.VISIBLE);
         if(sendIcon==null||stopIcon==null)return;
         boolean available=ready&&!generating&&input!=null&&!input.getText().toString().trim().isEmpty();
         sendIcon.setVisibility(generating?View.GONE:View.VISIBLE);
@@ -660,9 +713,9 @@ public final class MainActivity extends Activity {
     private void manualCheck(){retries=0;if(autoTrusted)beginAuto(false);else check();}
     private void retryCheck(){
         ui.removeCallbacks(recheck);
-        if(!dead&&foreground&&chatVisible&&retries<3) {
+        if(!dead&&foreground&&chatVisible&&(!fingerprint.isEmpty()||retries<3)) {
             if(fingerprint.isEmpty())beginAuto(false);
-            ui.postDelayed(recheck,2000L<<retries++);
+            ui.postDelayed(recheck,2000L<<Math.min(3,retries++));
         }
     }
     private void check(){
@@ -687,7 +740,7 @@ public final class MainActivity extends Activity {
                 runOnUiThread(()->{if(!validView(n))return;active=null;ready=s.optBoolean("ready");testSpace=s.optBoolean("test_space");actorName=s.optString("actor","");if(!fingerprint.isEmpty()){host=endpoint;prefs.edit().putString("host",host).apply();if(modelLabel!=null)modelLabel.setText((testSpace?"测试平板 · ":"已配对 · ")+actorName);}showButtons(false);say(s.optString("message"),!ready);
                     if(ready)retries=0;else retryCheck();});
             }catch(Exception e){
-                runOnUiThread(()->{if(!validView(n))return;active=null;if(e instanceof Wire.HttpFailure&&((Wire.HttpFailure)e).code==401){forget();showPair(err(e));}else{say(err(e),true);showButtons(false);retryCheck();}});
+                runOnUiThread(()->{if(!validView(n))return;active=null;if(e instanceof Wire.HttpFailure&&((Wire.HttpFailure)e).code==401){showPair(err(e));}else{say(err(e),true);showButtons(false);retryCheck();}});
             }
         },"qiyu-status").start();
     }
@@ -752,7 +805,7 @@ public final class MainActivity extends Activity {
                 });
             }catch(Exception e){runOnUiThread(()->{
                 if(!validView(n))return;
-                if(e instanceof Wire.HttpFailure&&((Wire.HttpFailure)e).code==401){active=null;forget();showPair(err(e));}
+                if(e instanceof Wire.HttpFailure&&((Wire.HttpFailure)e).code==401){active=null;showPair(err(e));}
                 else{
                     if(pendingUser!=null)bubbles.removeView((View)pendingUser.getParent());
                     if(pendingBot!=null)bubbles.removeView((View)pendingBot.getParent());

@@ -260,11 +260,12 @@ class Archive:
             lines=[f"#{n['id']} · {'我' if n['mine'] else '对方'}：{n['body']}" for n in pins[first:first+8]]
             if len(pins)>first+8:lines.append(f"下一页：查看共同记忆 第{first//8+2}页")
             with self.db() as d:
-                counts=dict(d.execute("""SELECT actor,count(*) FROM messages WHERE role='user'
-                  AND shared=1 AND kind='chat' AND (actor='desktop' OR actor IN
-                  (SELECT actor FROM credentials WHERE revoked IS NULL)) GROUP BY actor"""))
+                counts=dict(d.execute("""SELECT actor,count(*) FROM messages m JOIN memories f ON m.id=f.src
+                  WHERE role='user' AND shared=1 AND kind='chat' AND f.status='active'
+                  AND (until IS NULL OR until>?) AND (actor='desktop' OR actor IN
+                  (SELECT actor FROM credentials WHERE revoked IS NULL)) GROUP BY actor""",(datetime.now(CHINA).isoformat(),)))
             mine=counts.get(actor,0)
-            status=f"自动记忆已开启 · 可参考的普通发言\n我 {mine} 条，对方 {sum(counts.values())-mine} 条。\n直接问「对方最近聊了什么？」就可以。"
+            status=("测试空间 · " if self.testing else "")+f"自动记忆已开启 · 可参考的普通发言\n我 {mine} 条，对方 {sum(counts.values())-mine} 条。\n直接问「对方最近聊了什么？」就可以。"
             return status+"\n\n置顶记忆\n"+("\n".join(lines) if lines else "还没有置顶内容。普通聊天无需置顶。")
 
         if text.startswith("查看原文 "):

@@ -14,6 +14,28 @@ PORT=8769
 DISCOVERY_PORT=18774
 MULTICAST='239.255.77.43'
 GENERATION=threading.local()
+
+def wifi_routes():
+    # Only the trusted Wi-Fi adapter and the default Windows mobile hotspot.
+    cmd=r"""$items=@(Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred | Where-Object {
+        $_.InterfaceAlias -match '^(WLAN|Wi-Fi|WiFi|无线网络连接)( |$)' -or
+        ($_.IPAddress -eq '192.168.137.1' -and $_.PrefixLength -eq 24 -and $_.InterfaceAlias -match '\*')
+    } | Select-Object IPAddress,PrefixLength); ConvertTo-Json -InputObject $items -Compress"""
+    result=subprocess.run(["powershell.exe","-NoProfile","-Command",cmd],capture_output=True,
+        timeout=14,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+    routes={}
+    for item in json.loads(result.stdout.strip() or b"[]"):
+        address=item["IPAddress"]
+        bits=int(item["PrefixLength"])
+        net=ipaddress.ip_network(f"{address}/{bits}",strict=False)
+        if 8<=bits<=30 and any(net.subnet_of(n) for n in NETWORKS):routes[address]=net
+    if not routes:raise ValueError("请先连接 Wi-Fi 或开启电脑移动热点，然后重试。")
+    return dict(sorted(routes.items(),key=lambda entry:entry[0]!="192.168.137.1"))
+
+def route_for(routes,peer):
+    ip=ipaddress.ip_address(peer)
+    return next((addr for addr,net in routes.items() if ip in net),None)
+
 class SharedOffice(Office):
     def __init__(self,state):
         super().__init__()
@@ -21,42 +43,53 @@ class SharedOffice(Office):
         formal=os.environ.get('QIYU_FORMAL')=='1'
         self.archive=Archive(self.state/('formal.sqlite3' if formal else 'records.sqlite3'))
         self.archive.testing=not formal and (self.state/'test-space.flag').exists()
+        self.extra=[]
         self.invite=None
     def start_lan(self):
         with self.lock:
             if self.lan:return
-            addr,bits=wifi_address()
-            net=ipaddress.ip_network(f'{addr}/{bits}',strict=False)
-            if not any(net.subnet_of(n) for n in NETWORKS):raise ValueError('请选择可信局域网。')
+            routes=wifi_routes()
             pem=self.state/'identity-cert.pem';key=self.state/'identity-key.pem'
             if not pem.exists() or not key.exists():raise ValueError('尚未创建共享空间的本机证书。')
             context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.minimum_version=ssl.TLSVersion.TLSv1_2
             context.load_cert_chain(pem,key)
             cert=ssl.PEM_cert_to_DER_cert(pem.read_text())
             self.fingerprint=hashlib.sha256(cert).hexdigest()
-            l=LanApp(addr,PORT,MODEL,self.engine(),{addr})
-            l.RequestHandlerClass=SharedHandler;l.office=self;l.net=net;l.context=context
-            l.job=self.lib.job;l.desktop=False
+            port=self.engine()
+            servers=[]
+            for addr,net in routes.items():
+                try:l=LanApp(addr,PORT,MODEL,port,{addr})
+                except OSError:continue
+                l.RequestHandlerClass=SharedHandler;l.office=self;l.net=net;l.context=context
+                l.job=self.lib.job;l.desktop=False
+                servers.append(l)
+            if not servers:raise ValueError("共享端口 8769 已占用，请先关闭另一窗口。")
+            self.lan=servers[0];self.extra=servers[1:]
+            routes={l.server_address[0]:l.net for l in servers}
+            for l in servers:threading.Thread(target=l.serve_forever,daemon=True).start()
             self.udp=None;self.flag=threading.Event()
             try:
                 u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
                 u.bind(('0.0.0.0',DISCOVERY_PORT))
-                u.setsockopt(socket.IPPROTO_IP,socket.IP_ADD_MEMBERSHIP,socket.inet_aton(MULTICAST)+socket.inet_aton(addr))
+                for addr in routes:
+                    try:u.setsockopt(socket.IPPROTO_IP,socket.IP_ADD_MEMBERSHIP,socket.inet_aton(MULTICAST)+socket.inet_aton(addr))
+                    except OSError:pass
                 u.settimeout(.4);self.udp=u
             except OSError:
                 if 'u' in locals():u.close()
-            self.lan=l
-            threading.Thread(target=l.serve_forever,daemon=True).start()
-            if self.udp:threading.Thread(target=discover,args=(self.udp,self.flag,addr,net,self.fingerprint),daemon=True).start()
+            if self.udp:threading.Thread(target=discover,args=(self.udp,self.flag,routes,self.fingerprint),daemon=True).start()
     def close_lan(self):
-        with self.lock:self.invite=None
-        super().close_lan()
+        with self.lock:
+            self.invite=None
+            for l in self.extra:l.shutdown();l.server_close()
+            self.extra=[]
+            super().close_lan()
     def status(self):
         lan=self.lan
         peers=self.archive.devices()
         count=sum(row['active'] for row in peers)
         return {'model_ready':bool(self.port and has_model(self.port)), 'model':MODEL,'lan_on':lan is not None,
-                'address':f'{lan.server_address[0]}:{lan.server_port}' if lan else '',
+                'address':' / '.join(x.server_address[0]+':8769' for x in [lan]+self.extra) if lan else '',
                 'has_identity':bool(peers),'discover':bool(self.udp),'device':f'{count} 台手机已配对' if count else '', 'devices':peers}
     def make_invite(self,name,rebind=None):
         if not label_ok(name):raise ValueError('请输入 1 到 24 字的设备名。')
@@ -84,13 +117,17 @@ class SharedOffice(Office):
             token=self.archive.issue(i[1],i[2])
             return token
 
-def discover(u,flag,addr,net,fp):
+def discover(u,flag,routes,fp):
     while not flag.is_set():
         try:data,where=u.recvfrom(128)
         except socket.timeout:continue
         except OSError:break
-        if ipaddress.ip_address(where[0]) not in net or data!=b'QIYU7 '+fp.encode('ascii'):continue
-        try:u.sendto(f'QIYU7 {addr}:{PORT}'.encode('ascii'),where)
+        addr=route_for(routes,where[0])
+        if not addr:continue
+        if data==b'QIYU14?':kind='QIYU14'
+        elif data==b'QIYU7 '+fp.encode('ascii'):kind='QIYU7'
+        else:continue
+        try:u.sendto(f'{kind} {addr}:{PORT}'.encode('ascii'),where)
         except OSError:pass
 
 class ProfileEngine:
@@ -287,7 +324,9 @@ class SharedHandler(assistant.Handler):
         if data is None:return
         office=self.server.office;op=path.rsplit('/',1)[-1]
         try:
-            if op=='engine':self.server.ollama_port=office.engine()
+            if op=='engine':
+                self.server.ollama_port=office.engine()
+                for extra in office.extra:extra.ollama_port=self.server.ollama_port
             elif op=='lan-start':office.start_lan()
             elif op=='lan-stop':office.close_lan()
             elif op=='qr':return self.respond(200,{'png':office.make_invite(data.get('label'),data.get('device_id'))})
@@ -303,12 +342,16 @@ def main():
         temp=tempfile.TemporaryDirectory(prefix='qiyu-fixture-')
         state=Path(temp.name)
     else:state=ROOT/'shared-v7'
+    if not temp:
+        path=state/("formal.sqlite3" if os.environ.get("QIYU_FORMAL")=="1" else "records.sqlite3")
+        v14_memory.backup(path)
     office=SharedOffice(state)
     if not temp:office.archive.index.start()
     app=DesktopApp('127.0.0.1',0,MODEL,11442,{'127.0.0.1'})
     app.RequestHandlerClass=SharedHandler;app.office=office;app.desktop=True;office.lib=app
     threading.Thread(target=app.serve_forever,daemon=True).start()
     end=threading.Event()
+    if not temp:threading.Thread(target=v14_memory.daily,args=(office.archive,end),daemon=True).start()
     def wait():
         try:sys.stdin.read()
         finally:end.set()
@@ -318,6 +361,9 @@ def main():
     finally:
         office.close_lan();app.shutdown();app.server_close()
         office.archive.index.close()
+        if not temp:
+            try:v14_memory.backup(office.archive.path,force=True)
+            except (sqlite3.Error,ValueError,OSError):pass
         if office.child:stop(office.child)
         if temp:temp.cleanup()
 if __name__=='__main__':main()

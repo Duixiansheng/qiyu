@@ -50,6 +50,20 @@ class TestSpace(unittest.TestCase):
         self.assertNotIn("巧克力",self.a.context(DESKTOP,"巧克力"))
         manage(self.a,self.phone,dict(row,op="restore"))
         self.assertIn("巧克力",self.a.context(DESKTOP,"巧克力"))
+    def test_routes_and_backup(self):
+        from shared_desktop import route_for
+        from v14_memory import backup
+        import ipaddress,sqlite3
+        routes={s:ipaddress.ip_network(s+"/24",strict=False) for s in ["192.168.137.1","192.168.22.4"]}
+        self.assertEqual(route_for(routes,"192.168.137.8"),"192.168.137.1")
+        self.assertEqual(route_for(routes,"192.168.22.80"),"192.168.22.4")
+        self.assertIsNone(route_for(routes,"10.0.1.4"))
+        self.say("备份内容")
+        saved=backup(self.a.path)
+        self.a.clear_own(self.phone)
+        c=sqlite3.connect(saved)
+        self.assertEqual(c.execute("select count(*) from messages").fetchone()[0],2)
+        c.close()
     def test_separate(self):
         self.say("测试专属内容")
         self.assertIn("测试平板",self.a.recall("我是谁",self.phone))

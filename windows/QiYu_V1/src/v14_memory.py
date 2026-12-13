@@ -77,9 +77,15 @@ def init(archive):
                 AND kind='chat' AND id NOT IN(SELECT src FROM memories WHERE subject IS NOT NULL OR status!='active') ORDER BY id"""):
             if not archive.identity_question(row[2]):extract(d,row)
 
+from functools import lru_cache
+
+@lru_cache(maxsize=1)
+def verified_dll(mtime):
+    return hashlib.sha256(DLL.read_bytes()).hexdigest()==HASH
+
 def enable(d):
     if not DLL.exists() or not hasattr(d,"enable_load_extension"):return False
-    if hashlib.sha256(DLL.read_bytes()).hexdigest()!=HASH:return False
+    if not verified_dll(DLL.stat().st_mtime_ns):return False
     try:
         d.enable_load_extension(True)
         d.load_extension(str(DLL))
@@ -93,7 +99,7 @@ def embed(texts,timeout=12):
         body=json.dumps({"model":MODEL,"input":texts,"keep_alive":"10m","options":{"num_ctx":2048}})
         conn.request("POST","/api/embed",body,{"Content-Type":"application/json"})
         res=conn.getresponse()
-        if res.status!=200:raise OSError("Embedding service unavailable")
+        if res.status!=200:raise OSError("Embedding service unavailable: "+str(res.status))
         vectors=json.load(res)["embeddings"]
         if len(vectors)!=len(texts):raise ValueError("missing vector")
         return [struct.pack("<%df"%len(v),*v) for v in vectors]
@@ -108,7 +114,8 @@ class Index:
         self.child=None
         self.error=""
     def start(self):
-        threading.Thread(target=self.run,daemon=True,name="local-memory").start()
+        self.worker=threading.Thread(target=self.run,daemon=True,name="local-memory")
+        self.worker.start()
     def run(self):
         manifest=ROOT/"models/manifests/registry.ollama.ai/library/qwen3-embedding/0.6b"
         while not self.stop.is_set():
@@ -117,9 +124,13 @@ class Index:
                     try:embed(["准备"],30)
                     except ConnectionRefusedError:
                         exe=shutil.which("ollama.exe")
+                        if not exe:
+                            local=Path(os.environ.get("LOCALAPPDATA",""))/"Programs/Ollama/ollama.exe"
+                            if local.exists():exe=str(local)
                         if not exe or not manifest.exists():raise
-                        env=dict(os.environ,OLLAMA_HOST="127.0.0.1:11449",OLLAMA_NO_CLOUD="1",OLLAMA_MODELS=str(ROOT/"models"))
-                        self.child=subprocess.Popen([exe,"serve"],env=env,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),
+                        if self.child and self.child.poll() is None:raise
+                        env=dict(os.environ,OLLAMA_HOST="127.0.0.1:11449",OLLAMA_NO_CLOUD="1",OLLAMA_MODELS="models")
+                        self.child=subprocess.Popen([exe,"serve"],cwd=ROOT,env=env,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),
                             stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
                         self.stop.wait(2)
                         continue
@@ -141,6 +152,7 @@ class Index:
     def close(self):
         self.stop.set();self.wake.set()
         if self.child and self.child.poll() is None:self.child.terminate()
+        if hasattr(self,"worker"):self.worker.join(timeout=2)
 
 def grams(s):
     return set(t[i:i+2] for t in re.findall(r"[\w]+",s.lower()) for i in range(len(t)-1))
@@ -232,3 +244,33 @@ def manage(archive, actor, data):
     return {"items":items,"more":len(rows)>12,"page":page,
             "mode":"语义 + 关键词" if archive.index.ready and DLL.exists() else "关键词",
             "space":"测试空间" if archive.testing else "双人空间"}
+
+
+def backup(path,force=False):
+    """One verified snapshot per day, rotating within this space only."""
+    if not path.is_file():return
+    folder=path.parent/"backups"/path.stem
+    folder.mkdir(parents=True,exist_ok=True)
+    name=folder/(datetime.now(LOCAL).strftime("%Y-%m-%d")+".sqlite3")
+    if name.exists() and not force:return name
+    import tempfile
+    with tempfile.TemporaryDirectory(dir=folder) as td:
+        partial=Path(td)/"snapshot.sqlite3"
+        source=sqlite3.connect(path.as_uri()+"?mode=ro",uri=True)
+        dest=sqlite3.connect(partial)
+        try:
+            source.backup(dest,pages=512,sleep=.05)
+            dest.execute("PRAGMA journal_mode=DELETE")
+            if dest.execute("PRAGMA quick_check").fetchone()[0]!="ok":raise ValueError("备份校验失败")
+        finally:
+            dest.close()
+            source.close()
+        os.replace(partial,name)
+    for old in sorted(folder.glob("????-??-??.sqlite3"))[:-7]:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}\.sqlite3",old.name) and not old.is_symlink():old.unlink()
+    return name
+
+def daily(archive,end):
+    while not end.wait(900):
+        try:backup(archive.path)
+        except (OSError,ValueError,sqlite3.Error):pass

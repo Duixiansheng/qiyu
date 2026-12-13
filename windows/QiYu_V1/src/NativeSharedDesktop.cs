@@ -54,7 +54,7 @@ sealed class ChatForm : Form {
         folder=AppDomain.CurrentDomain.BaseDirectory;
         project=Path.Combine(folder,"QiYu_V1");
         bool formal=Array.IndexOf(Environment.GetCommandLineArgs(),"--formal")>=0;
-        Text="栖语 V14.3 · "+(formal?"正式空间":File.Exists(Path.Combine(project,"shared-v7","test-space.flag"))?"测试空间":"双人空间");
+        Text="栖语 V14.4 · "+(formal?"正式空间":File.Exists(Path.Combine(project,"shared-v7","test-space.flag"))?"测试空间":"双人空间");
         StartPosition=FormStartPosition.CenterScreen;
         ClientSize=new Size(1070,725); MinimumSize=new Size(810,610);
         AutoScaleMode=AutoScaleMode.Dpi;
@@ -99,10 +99,15 @@ sealed class ChatForm : Form {
         var cfg=Button("模型设置",false,200);cfg.Click+=(s,e)=>OpenSettings();panel.Controls.Add(cfg);
         SideLabel(panel,"手机和平板",11,true,42);
         phone.Width=200;phone.Height=103;phone.Padding=new Padding(10,7,8,5);phone.BackColor=Soft;phone.ForeColor=Green;
-        phone.Text="未开启手机连接。\r\n电脑与手机分开聊天。";phone.AutoEllipsis=true;
+        phone.Text="点「显示配对二维码」\r\n再用平板扫码。";phone.AutoEllipsis=true;
         panel.Controls.Add(phone);
         link=Button("开启平板连接",true,200);link.Click+=async(s,e)=>await Command(lan?"lan-stop":"lan-start",null);panel.Controls.Add(link);
-        scan=Button("添加手机",true,200);scan.Visible=false;scan.Click+=async(s,e)=>await ShowPairQr();panel.Controls.Add(scan);
+        scan=Button("显示配对二维码",true,200);scan.Enabled=false;scan.Click+=async(s,e)=>{
+            if(!lan)await Command("lan-start",null);
+            if(!lan)return;
+            Dictionary<string,object> peers;try{peers=await Task.Run(()=>Query("/desktop/status",null));}catch(Exception ex){Footer(ex.Message,true);return;}
+            if(Bool(peers,"has_identity"))await ManageDevices();else await ShowPairQr();
+        };panel.Controls.Add(scan);
         approve=Button("允许这台设备",true,200);approve.Visible=false;approve.Click+=async(s,e)=>{
             string id=pending,who=peer;
             if(id.Length>0 && MessageBox.Show(this,"允许你正在操作的设备「"+who+"」连接这台电脑？","确认平板配对",
@@ -211,7 +216,7 @@ sealed class ChatForm : Form {
             using(var f=new Form{Text="共享空间的设备",ClientSize=new Size(365,243),StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,MaximizeBox=false})
             using(var list=new ListBox{Left=12,Top=12,Width=338,Height=154})
             using(var revoke=new Button{Text="撤销访问",Left=12,Top=182,Width=90})
-            using(var rebind=new Button{Text="换绑手机",Left=115,Top=182,Width=90}){
+            using(var rebind=new Button{Text="生成换绑二维码",Left=115,Top=182,Width=160}){
                 int choice=0;
                 foreach(var row in devices)list.Items.Add(Str(row,"label")+"  ·  "+(Convert.ToInt32(row["active"])==1?"已连接":"已移除"));
                 list.SelectedIndex=0;
@@ -376,6 +381,7 @@ sealed class ChatForm : Form {
             var q=await Task.Run(()=>Query("/desktop/engine",new Dictionary<string,object>()));
             if(closing)return;
             Apply(q);timer.Start();
+            if(proof==null&&Bool(q,"has_identity"))await Command("lan-start",null);
             if(proof!=null){
                 TestRender();
                 if(ComposerBox.ShouldSend(Keys.Enter,true)||ComposerBox.ShouldSend(Keys.Control|Keys.Enter,true)||ComposerBox.ShouldSend(Keys.Shift|Keys.Enter,false))
@@ -404,12 +410,12 @@ sealed class ChatForm : Form {
         status.Text=ready?"模型已就绪":"模型未连接";status.ForeColor=ready?Green:Warn;
         pending=Str(d,"ticket");peer=Str(d,"pending");
         string name=Str(d,"device"), address=Str(d,"address");
-        if(!lan)phone.Text="未开启手机连接。\r\n电脑与手机分开聊天。";
+        if(!lan)phone.Text="点「显示配对二维码」\r\n再用平板扫码。";
         else if(peer.Length>0)phone.Text=(Bool(d,"approved")?"等待设备完成：":"待确认：")+peer+"\r\n"+address;
-        else if(name.Length>0)phone.Text="已配对："+name+"\r\n"+address;
-        else phone.Text="请点下方「添加手机」"+"\r\n"+address;
+        else if(name.Length>0)phone.Text=name+"\r\n"+address;
+        else phone.Text="请点「显示配对二维码」"+"\r\n"+address;
         approve.Visible=lan&&pending.Length>0&&!Bool(d,"approved");
-        deny.Visible=approve.Visible;forget.Visible=lan&&Bool(d,"has_identity")&&!approve.Visible;scan.Visible=lan&&!Bool(d,"has_identity");
+        deny.Visible=approve.Visible;forget.Visible=lan&&Bool(d,"has_identity")&&!approve.Visible;scan.Visible=true;scan.Enabled=true;scan.Text=Bool(d,"has_identity")?"重新扫码 / 换绑":"显示配对二维码";
         link.Text=lan?"关闭平板连接":"开启平板连接";
         UpdateButtons();
     }
