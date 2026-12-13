@@ -3,11 +3,11 @@ import base64, hashlib, hmac, ipaddress, json, os, secrets, socket, sqlite3, ssl
 from pathlib import Path
 from urllib.parse import urlsplit
 sys.path.insert(0,str(Path(__file__).resolve().parent))
+from shared_memory import Archive, DESKTOP, MID, NOTICE, label_ok
 import assistant
 from native_desktop import Office
 from lan_pairing import wifi_address
 from qr_pairing import MODEL, NETWORKS, png, qr, stop, has_model
-from shared_memory import Archive, DESKTOP, MID, NOTICE, label_ok
 
 ROOT=Path(__file__).resolve().parent.parent
 PORT=8769
