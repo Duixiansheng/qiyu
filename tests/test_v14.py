@@ -22,6 +22,22 @@ class TestSpace(unittest.TestCase):
         with self.a.db() as d:self.assertEqual(d.execute("SELECT count(*) FROM memories WHERE topic='偏好'").fetchone()[0],1)
         self.a.clear_own(self.phone)
         self.assertNotIn("蓝莓",self.a.context(DESKTOP,"水果"))
+    def test_change(self):
+        self.say("我喜欢吃辣")
+        self.say("我喜欢吃辣",DESKTOP)
+        self.say("我现在不喜欢吃辣了")
+        self.say("她喜欢辣")
+        self.say("我们明天去公园")
+        with self.a.db() as d:
+            rows=d.execute("select status,subject,event_day from memories order by src").fetchall()
+        self.assertEqual([r[0] for r in rows],["superseded","active","active","active","active"])
+        self.assertEqual(rows[3][1],"转述")
+        self.assertEqual(rows[4][1],"共同")
+        self.assertTrue(rows[4][2])
+        self.say("昨天去看月亮")
+        self.assertNotIn("月亮",self.a.context(DESKTOP,"月亮"))
+        self.say("我喜欢吃辣吗？")
+        with self.a.db() as d:self.assertEqual(d.execute("select count(*) from memories where status='active' and topic='偏好'").fetchone()[0],2)
     def test_separate(self):
         self.say("测试专属内容")
         self.assertIn("测试平板",self.a.recall("我是谁",self.phone))

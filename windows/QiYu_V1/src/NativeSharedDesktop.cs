@@ -54,7 +54,7 @@ sealed class ChatForm : Form {
         folder=AppDomain.CurrentDomain.BaseDirectory;
         project=Path.Combine(folder,"QiYu_V1");
         bool formal=Array.IndexOf(Environment.GetCommandLineArgs(),"--formal")>=0;
-        Text="栖语 V14.1 · "+(formal?"正式空间":File.Exists(Path.Combine(project,"shared-v7","test-space.flag"))?"测试空间":"双人空间");
+        Text="栖语 V14.2 · "+(formal?"正式空间":File.Exists(Path.Combine(project,"shared-v7","test-space.flag"))?"测试空间":"双人空间");
         StartPosition=FormStartPosition.CenterScreen;
         ClientSize=new Size(1070,725); MinimumSize=new Size(810,610);
         AutoScaleMode=AutoScaleMode.Dpi;

@@ -144,6 +144,8 @@ class Archive:
     def target(self,value,actor):
         if not value or value in ('大家','我们','两个人'):return None
         if value=='我':return actor
+        if self.testing and value in ("我对象","我老婆","我女朋友","我男朋友","老婆","女朋友","男朋友"):
+            raise ValueError("没找到对应的真实身份。当前是测试空间。")
         if value in ('他','她','对方','我对象','我老婆','我女朋友','我男朋友','老婆','女朋友','男朋友'):
             if actor!=DESKTOP:return DESKTOP
             other=[d['id'] for d in self.devices() if d['active']]
@@ -203,7 +205,7 @@ class Archive:
         import json
         facts=[]
         for n in self.notes(actor):
-            who="当前用户" if n["mine"] else "对方"
+            who="当前用户" if n["mine"] else ("另一测试端" if self.testing else "对方")
             body=n["body"]
             if body.startswith("我") and not body.startswith("我们"):
                 body=who+body[1:]

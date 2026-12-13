@@ -19,26 +19,62 @@ def schema(d):
       CREATE INDEX IF NOT EXISTS by_state ON memories(status,topic,src);
     """)
 
+    fields={r["name"] for r in d.execute("PRAGMA table_info(memories)")}
+    for name in ("slot","subject","event_day","prior"):
+        if name not in fields:d.execute("ALTER TABLE memories ADD COLUMN "+name+" TEXT")
+    d.execute("CREATE INDEX IF NOT EXISTS by_slot ON memories(slot,src)")
+
 def useful(text):
     return text.strip(" ！。!?？~").lower() not in {"","你好","hi","hello","嗨","在吗","嗯","好的","谢谢"}
 
-def extract(d, row):
+def classify(body,ts):
+    text=body.strip(" 。！~")
+    if re.search(r"[?？吗]|假如|如果|比如|例如|假设|[「“]|是不是|要不要|想象|据说|测试一下",text):
+        return "原话","未确认",None,None,None
+    subject="本人"
+    if re.match(r"^(我们|我俩|咱俩|咱们)",text):subject="共同"
+    elif re.match(r"^(她|他|对方|我对象|我女朋友|我男朋友)",text):subject="转述"
+    day=datetime.fromisoformat(ts).astimezone(LOCAL).date()
+    match=re.search(r"(大后天|后天|明天|今天|昨天|下周[一二三四五六日天]|20\d\d-\d\d-\d\d)",text)
+    if match:
+        key=match[0]
+        if key.startswith("下周"):
+            day+=timedelta(days=7-day.weekday()+"一二三四五六日".index(key[-1].replace("天","日")))
+        elif key.startswith("20"):
+            try:day=datetime.fromisoformat(key).date()
+            except ValueError:return "原话",subject,None,None,None
+        else:day+=timedelta(days={"大后天":3,"后天":2,"明天":1,"今天":0,"昨天":-1}[key])
+        until=datetime.combine(day+timedelta(days=1),datetime.min.time(),LOCAL)
+        return "日程",subject,None,day.isoformat(),until.isoformat()
+    if subject!="本人":return ("共同经历" if subject=="共同" else "转述"),subject,None,None,None
+    pref=re.fullmatch(r"我(?:现在|最近|一直|平时|特别|很|比较|更|已经|最|真的)*(不再喜欢|不怎么喜欢|不喜欢|喜欢|不爱|爱|讨厌|偏爱)(?:吃|喝)?(.{1,40}?)了?",text)
+    if pref:
+        obj=pref[2]
+        slot=None if re.search("[，,。；但或和]",obj) else "偏好/"+(obj.split("是",1)[0] if obj.startswith("的") else obj)
+        return "偏好",subject,slot,None,None
+    info=re.match(r"^我(?:现在|目前)?(叫|住在|从事|正在学|在学|的专业是)",text)
+    if info:return "个人信息",subject,info[1] if info[1] not in ("在学","正在学") else None,None,None
+    return "原话",subject,None,None,None
+
+def extract(d,row):
     src,actor,body,ts=row
     if not useful(body):return
-    # Never promote questions, quotations or inferred claims to personal facts.
-    topic="原话"
-    if not re.search(r"[?？吗]|假如|如果|比如|例如|假设|他说|她说|[「“]",body):
-        if re.match(r"^我(?:现在|最近|一直|平时|最|特别|很|比较|更|已经|不再|不)*(?:喜欢|爱吃|爱喝|讨厌|偏爱|不吃|不喝)",body):
-            topic="偏好"
-        elif re.match(r"^我(?:叫|目前住在|住在|从事|正在学|在学|的专业是)",body):
-            topic="个人信息"
+    topic,subject,slot,day,until=classify(body,ts)
     d.execute("INSERT OR IGNORE INTO memories(src,topic,text) VALUES(?,?,?)",(src,topic,body))
+    d.execute("UPDATE memories SET topic=?,subject=?,slot=?,event_day=?,until=? WHERE src=?",
+              (topic,subject,slot,day,until,src))
+    if slot:
+        d.execute("""UPDATE memories SET status='superseded' WHERE slot=? AND status='active'
+            AND src IN (SELECT id FROM messages WHERE actor=?) AND src<?""",(slot,actor,src))
+        if d.execute("""SELECT 1 FROM memories JOIN messages ON messages.id=src
+               WHERE actor=? AND slot=? AND status='active' AND src>?""",(actor,slot,src)).fetchone():
+            d.execute("UPDATE memories SET status='superseded' WHERE src=?",(src,))
 
 def init(archive):
     with archive.db() as d:
         schema(d)
         for row in d.execute("""SELECT id,actor,body,ts FROM messages WHERE role='user' AND shared=1
-                AND kind='chat' AND id NOT IN(SELECT src FROM memories) ORDER BY id"""):
+                AND kind='chat' AND id NOT IN(SELECT src FROM memories WHERE subject IS NOT NULL OR status!='active') ORDER BY id"""):
             if not archive.identity_question(row[2]):extract(d,row)
 
 def enable(d):
@@ -114,7 +150,7 @@ def retrieve(archive,actor,question):
     now=datetime.now(LOCAL).isoformat()
     active=""" FROM memories f JOIN messages m ON f.src=m.id WHERE m.actor=? AND m.shared=1
            AND m.role='user' AND f.status='active' AND (f.until IS NULL OR f.until>?) """
-    fields="SELECT src,ts,f.text AS body,topic"
+    fields="SELECT src,ts,f.text AS body,topic,subject,event_day"
     picked=[]
     query=None
     if archive.index.ready and useful(question):
@@ -127,6 +163,9 @@ def retrieve(archive,actor,question):
             recent=d.execute(fields+active+"ORDER BY src DESC LIMIT 2",bind).fetchall()
             pool={r["src"]:r for r in recent}
             scores={}
+            for r in d.execute(fields+active+" AND topic='日程' ORDER BY event_day,src DESC LIMIT 3",bind):
+                pool[r["src"]]=r
+                scores[r["src"]]=0.6
             if words:
                 tokens=sorted(words)[:16]
                 sql=fields+active+" AND ("+" OR ".join(["instr(lower(f.text),?)>0"]*len(tokens))+") ORDER BY src DESC LIMIT 50"
@@ -141,7 +180,7 @@ def retrieve(archive,actor,question):
                     scores[r["src"]]=scores.get(r["src"],0)+2*r["similarity"]
             ids=[r["src"] for r in recent]
             ids.extend(i for i in sorted(scores,key=lambda x:(scores[x],x),reverse=True) if i not in ids)
-            who="当前用户" if actor==person else "对方"
+            who="当前用户" if actor==person else ("另一测试端" if archive.testing else "对方")
             for i in ids[:5]:
                 row=pool[i];body=row["body"]
                 if len(body)>300:
@@ -149,5 +188,6 @@ def retrieve(archive,actor,question):
                     start=max(0,pos-120);body=("…" if start else "")+body[start:start+300]+"…"
                 when=datetime.fromisoformat(row["ts"]).astimezone(LOCAL).strftime("%Y-%m-%d %H:%M")
                 if body.startswith("我") and not body.startswith("我们"):body=who+body[1:]
-                picked.append((i,f"{when} {who}曾说（{row['topic']}）"+json.dumps(body,ensure_ascii=False)))
+                date=("，日期"+row["event_day"]) if row["event_day"] else ""
+                picked.append((i,f"{when} {who}曾说（{row['subject']}，{row['topic']}{date}）"+json.dumps(body,ensure_ascii=False)))
     return "\n".join(line for _,line in sorted(picked))

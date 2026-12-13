@@ -107,6 +107,9 @@ class ProfileEngine:
                 system=payload['messages'][0]['content'] if GENERATION.desktop else assistant.SYSTEM+assistant.GUIDES[mode]
                 system+='\n你是栖语，两个人共同的 AI 助手。现在只和其中一人聊天。说话轻松自然，闲聊用一两句回应，别复述规则或每次都追问。'
                 system+='\n先接住对方正在说的具体细节。分享日常时像朋友聊天，不要把每句话都变成任务、建议或心理分析。少用感叹号和客服式结尾。追问一次只问一件事。'
+                from datetime import datetime
+                from shared_memory import CHINA
+                system+='\n北京时间：'+datetime.now(CHINA).strftime('%Y-%m-%d %H:%M')+'。相对日期按发言日期理解。转述只代表说话人的看法。'
                 if getattr(GENERATION,'testing',False):
                     system+='\n当前为同一人操作电脑和实验平板的测试空间。平板上的昵称是测试用的配置，绝不是现实中的伴侣。测试数据只能作为模拟场景，不用于推断现实人物。'
                 if getattr(GENERATION,'summary',''):
