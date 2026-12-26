@@ -1,4 +1,5 @@
 import sqlite3, tempfile, uuid
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from recall_query import parse,dates,Recall
@@ -26,7 +27,8 @@ assert [d.strftime('%Y-%m-%d') for d in dates('上周末',now)]==['2026-12-12','
 assert dates('昨天',now)[0].isoformat()=='2026-12-13T00:00:00+08:00'
 with tempfile.TemporaryDirectory() as d:
  p=Path(d)/'v8-legacy.sqlite3'
- with sqlite3.connect(p) as c:
+ # A SQLite transaction context alone leaves the file open on Windows.
+ with closing(sqlite3.connect(p)) as c, c:
   c.executescript("""
   CREATE TABLE actors(id TEXT PRIMARY KEY,label TEXT NOT NULL UNIQUE COLLATE NOCASE);
   CREATE TABLE messages(id INTEGER PRIMARY KEY, actor TEXT NOT NULL REFERENCES actors(id),
